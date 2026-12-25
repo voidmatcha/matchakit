@@ -52,4 +52,6 @@ The generated control prints `0`. Next, [record two real pages](packages/motion-
 
 Choose target identities, clocks and pixel budgets before capture. Keep every scheduled sample. A motion assertion covers only those samples. A clear capture or a curve fit alone cannot establish page fidelity.
 
-Originally developed in ui-clone-skills. [Apache-2.0](LICENSE.txt).
+## License
+
+[Apache-2.0](LICENSE.txt)

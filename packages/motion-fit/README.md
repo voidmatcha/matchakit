@@ -123,4 +123,6 @@ Both recordings must be read at the same planned times. If a frame is missing or
 - [Scroll, wheel and drag recipes](docs/advanced-recipes.md)
 - Types: `dist/types/index.d.ts`
 
-Apache-2.0
+## License
+
+[Apache-2.0](LICENSE.txt)

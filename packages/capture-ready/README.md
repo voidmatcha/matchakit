@@ -41,4 +41,8 @@ Supply an existing page and a selector matching one element in its document. The
 
 Call `recordCard(page)` from your existing Playwright test after navigation. For example, `await page.setContent('<article class="card">Ready</article>'); await recordCard(page);` prints `clear []` when that single target has no covered blockers. The application owns browser creation, navigation and screenshots; Matchakit inspects an existing page. Install Playwright separately if your project does not already use it.
 
-The library supports Node 20 or newer, ESM and CommonJS with TypeScript declarations. Bundlers using the `browser` or `module` condition can include just the timing helper. Standard Node import and require share one runtime. All results have `diagnosticOnly: true` and `acceptanceEligible: false`. Apache-2.0.
+The library supports Node 20 or newer, ESM and CommonJS with TypeScript declarations. Bundlers using the `browser` or `module` condition can include just the timing helper. Standard Node import and require share one runtime. All results have `diagnosticOnly: true` and `acceptanceEligible: false`.
+
+## License
+
+[Apache-2.0](LICENSE.txt)
