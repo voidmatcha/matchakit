@@ -1,0 +1,12 @@
+node_modules/
+artifacts/
+*.tgz
+*.tsbuildinfo
+dist/
+.build-*/
+coverage/
+.DS_Store
+
+.ruff_cache/
+__pycache__/
+*.log
