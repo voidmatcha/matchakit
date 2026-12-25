@@ -2,7 +2,7 @@
   "name": "@matchakit/capture-ready",
   "version": "0.0.2",
   "type": "module",
-  "description": "Inspect one browser capture for observable blockers without polling or changing the page.",
+  "description": "Check whether a Playwright screenshot was taken too early or late, with images still loading or animations still running.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -56,7 +56,8 @@
     "screenshot",
     "diagnostics",
     "visual-testing",
-    "typescript"
+    "typescript",
+    "visual-regression"
   ],
   "scripts": {
     "prepack": "node ../../build.cjs capture-ready"

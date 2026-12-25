@@ -2,7 +2,7 @@
   "name": "@matchakit/motion-fit",
   "version": "0.0.3",
   "type": "module",
-  "description": "Fit CSS easing to a measured displacement and report ambiguity in pixels.",
+  "description": "Compare CSS animations between two pages in pixels at every moment, and find the cubic-bezier easing behind a recorded movement. Works with Playwright.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -155,7 +155,10 @@
     "cubic-bezier",
     "spring",
     "animation-testing",
-    "typescript"
+    "typescript",
+    "css-animation",
+    "css-transitions",
+    "visual-regression"
   ],
   "scripts": {
     "prepack": "node ../../build.cjs motion-fit"

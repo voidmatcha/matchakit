@@ -238,21 +238,21 @@ export type MotionFit = Omit<Analysis, 'selected' | 'selectionReason'> & {
   };
   holdout?: Holdout;
   spring: SpringFit;
-  segments:
-    | Insufficient
-    | (Exclude<Split, Insufficient> & {
-        parts: Part[];
-        rmsePx: number;
-        maxErrorPx: number;
-        jumpBrackets?: Array<{ before: Sample; after: Sample; estimatedMs: number }>;
-        entryBracket?: { before: Sample; after: Sample; estimatedMs: number; reducedMs: number };
-        departureBracket?: { before: Sample; after: Sample; estimatedMs: number; reducedMs: number };
-        departureBrackets?: Array<{ before: Sample; after: Sample; estimatedMs: number; reducedMs: number }>;
-        entryBrackets?: Array<{ before: Sample; after: Sample; estimatedMs: number; reducedMs: number }>;
-        progressCuts?: ProgressCut[];
-        estimates?: SourceEstimate[];
-        gridTimesMs?: number[];
-      });
+  segments: Insufficient | SegmentedMotion;
+};
+/** `MotionFit.segments` once its status is `segmented`. */
+export type SegmentedMotion = Exclude<Split, Insufficient> & {
+  parts: Part[];
+  rmsePx: number;
+  maxErrorPx: number;
+  jumpBrackets?: Array<{ before: Sample; after: Sample; estimatedMs: number }>;
+  entryBracket?: { before: Sample; after: Sample; estimatedMs: number; reducedMs: number };
+  departureBracket?: { before: Sample; after: Sample; estimatedMs: number; reducedMs: number };
+  departureBrackets?: Array<{ before: Sample; after: Sample; estimatedMs: number; reducedMs: number }>;
+  entryBrackets?: Array<{ before: Sample; after: Sample; estimatedMs: number; reducedMs: number }>;
+  progressCuts?: ProgressCut[];
+  estimates?: SourceEstimate[];
+  gridTimesMs?: number[];
 };
 export type Playback = {
   readonly durationMs: number;

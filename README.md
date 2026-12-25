@@ -29,21 +29,21 @@ npm install --save-dev @matchakit/motion-fit
 npm install --save-dev @matchakit/capture-ready
 ```
 
-After installing motion-fit, save as `motion.mjs` and run `node motion.mjs`:
+Two movements can start and end together and still differ on the way. Save this as `motion.mjs` and run `node motion.mjs`:
 
 ```js matchakit-smoke:mjs
-import { assertMotion } from '@matchakit/motion-fit/assert';
+import { compareMotion } from '@matchakit/motion-fit/compare';
 
-const expectedTimesMs = [0, 50, 100];
-const reference = expectedTimesMs.map(ms => ({ ms, px: ms / 10, subjectKey: 'cart' }));
-const candidate = reference.map(row => ({ ...row }));
-console.log(assertMotion(reference, candidate, {
-  expectedTimesMs, maxGapMs: 50, maxErrorPx: 0.5,
-}).maxErrorPx);
-// Expected stdout: 0
+// Horizontal position, in pixels, every 100 ms.
+const before = [0, 16, 32, 48, 64, 80].map((px, i) => ({ ms: i * 100, px }));
+const after = [0, 5, 17.2, 34.3, 55.3, 80].map((px, i) => ({ ms: i * 100, px }));
+
+const { maxErrorPx, worstMs } = compareMotion(before, after);
+console.log(`${maxErrorPx.toFixed(1)} px apart at ${worstMs} ms`);
+// Expected stdout: 14.8 px apart at 200 ms
 ```
 
-The generated control prints `0`. Next, [record two real pages](packages/motion-fit/README.md#record-a-page). Continue with [a failing regression and fitting example](packages/motion-fit/README.md), or [capture timing and Playwright diagnostics](packages/capture-ready/README.md). Real motion recordings must satisfy the [exact-clock input contract](packages/motion-fit/docs/advanced-recipes.md#recording-contract); ordinary live-browser reads may not.
+Next, [record two real pages with Playwright](packages/motion-fit/README.md#record-a-page) or [check when a screenshot was taken](packages/capture-ready/README.md).
 
 ## Examples and checks
 
@@ -52,10 +52,7 @@ The generated control prints `0`. Next, [record two real pages](packages/motion-
 - [Vitest](examples/vitest/motion.test.js) — catch a point missing from both recordings.
 - [Playwright](examples/e2e-skills/README.md) — attach capture diagnostics to a failed test.
 - [Seekable motion](examples/seekable-motion/README.md) — refine an uncertain fit.
-- [Skill integration](examples/ui-clone-skills/README.md) — check a disposable host against both packages.
 - [Benchmarks](bench/README.md) and [development](docs/development.md) — build, verify and inspect bundle sizes.
-
-Choose target identities, clocks and pixel budgets before capture. Keep every scheduled sample. A motion assertion covers only those samples. A clear capture or a curve fit alone cannot establish page fidelity.
 
 ## License
 
