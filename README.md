@@ -4,17 +4,24 @@
 [![capture-ready on npm](https://img.shields.io/npm/v/@matchakit/capture-ready?label=capture-ready&style=flat-square&labelColor=17191c&color=17191c)](https://www.npmjs.com/package/@matchakit/capture-ready)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-17191c?style=flat-square&labelColor=17191c)](LICENSE.txt)
 
-**Test how a page moves, not only how it ends up.** Matchakit is two small libraries for animation regression tests and screenshot diagnostics.
+**Small JavaScript libraries that come with proof.** Each one does a single job, installs on its own and ships the checks behind its claims.
 
-- Your screenshot test passes, but the menu now opens with a different feel. **motion-fit** shows where the movement differs, in pixels.
-- Your screenshot test is flaky, and nobody knows whether the page was ready. **capture-ready** records what was still loading or moving.
+## Packages
 
-Each package works on its own with Node 20+, ESM, CommonJS and TypeScript. Neither needs a runtime dependency, server or extension.
+**Test how a page moves and when it is ready**
 
-| Package | Use it for |
+| Package | Use it when |
 | --- | --- |
-| [@matchakit/motion-fit](packages/motion-fit/README.md) | Compare recorded trajectories, assert regressions, estimate timing curves |
-| [@matchakit/capture-ready](packages/capture-ready/README.md) | Inspect one capture target or check a screenshot interval |
+| [@matchakit/motion-fit](packages/motion-fit/README.md) | A screenshot test passes, but the menu opens with a different feel. It shows where the movement differs, in pixels, and finds the easing. |
+| [@matchakit/capture-ready](packages/capture-ready/README.md) | A screenshot test is flaky. It records what was still loading or moving. |
+
+These two are the start. Matchakit is meant to grow into other small gaps in everyday web work, one package at a time.
+
+## What every package keeps to
+
+- **One job, one install.** Take only the package you need. There is no core package to add first.
+- **Claims you can rerun.** Tests and benchmarks are in this repository, together with what they do not cover.
+- **Works where you work.** ESM, CommonJS and TypeScript types, with no runtime dependencies.
 
 ## Install one package
 
