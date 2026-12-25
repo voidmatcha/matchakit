@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Matchakit · Motion playground</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #15213a;
+        --muted: #58677e;
+        --blue: #2157e8;
+        --gold: #cf730d;
+        --line: #d6deec;
+        --surface: #f3f6fc;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #fff;
+        color: var(--ink);
+        font:
+          15px/1.55 ui-sans-serif,
+          system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          sans-serif;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+      button,
+      input,
+      select {
+        accent-color: var(--blue);
+      }
+      button,
+      select,
+      input[type='number'] {
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: white;
+        color: var(--ink);
+        padding: 8px 11px;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--blue);
+        background: #edf2ff;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible {
+        outline: 3px solid #a9c0ff;
+        outline-offset: 3px;
+      }
+      header,
+      main,
+      footer {
+        max-width: 1130px;
+        margin: auto;
+        padding-left: 30px;
+        padding-right: 30px;
+      }
+      header {
+        padding-top: 36px;
+        padding-bottom: 30px;
+        border-bottom: 1px solid var(--line);
+      }
+      nav {
+        display: flex;
+        justify-content: space-between;
+        gap: 15px;
+        font-size: 13px;
+        letter-spacing: 0.04em;
+      }
+      .brand {
+        font-weight: 800;
+      }
+      .wordmark {
+        color: var(--blue);
+      }
+      .pill {
+        font-size: 12px;
+        border: 1px solid var(--line);
+        border-radius: 100px;
+        padding: 3px 10px;
+        color: var(--muted);
+      }
+      h1 {
+        font-size: clamp(31px, 5vw, 49px);
+        line-height: 1.12;
+        letter-spacing: -0.045em;
+        max-width: 800px;
+        margin: 35px 0 14px;
+      }
+      h2 {
+        font-size: 21px;
+        letter-spacing: -0.025em;
+        margin: 0 0 8px;
+      }
+      p {
+        margin: 0 0 16px;
+      }
+      .lede {
+        max-width: 680px;
+        color: var(--muted);
+        font-size: 17px;
+      }
+      main {
+        padding-top: 32px;
+      }
+      section {
+        margin-bottom: 34px;
+      }
+      .section-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 20px;
+        margin-bottom: 16px;
+      }
+      .eyebrow {
+        font-size: 11px;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--muted);
+        font-weight: 700;
+        margin-bottom: 7px;
+      }
+      .panel {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        overflow: hidden;
+      }
+      .toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 18px;
+        flex-wrap: wrap;
+        padding: 17px 20px;
+        border-bottom: 1px solid var(--line);
+        background: var(--surface);
+      }
+      label {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .legend {
+        display: flex;
+        gap: 19px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .legend span:before {
+        content: '';
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        margin-right: 7px;
+        background: var(--blue);
+      }
+      .legend .candidate:before {
+        background: var(--gold);
+      }
+      .chart-wrap {
+        padding: 18px 20px 0;
+      }
+      .chart {
+        display: block;
+        width: 100%;
+        height: auto;
+        max-height: 310px;
+        overflow: visible;
+      }
+      .axis {
+        fill: var(--muted);
+        font: 11px system-ui;
+      }
+      .grid {
+        stroke: var(--line);
+        stroke-width: 1;
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        border-top: 1px solid var(--line);
+        margin-top: 12px;
+      }
+      .metric {
+        padding: 16px 20px;
+      }
+      .metric + .metric {
+        border-left: 1px solid var(--line);
+      }
+      .metric small {
+        display: block;
+        color: var(--muted);
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.07em;
+      }
+      .metric strong {
+        font-size: 24px;
+        letter-spacing: -0.03em;
+        font-variant-numeric: tabular-nums;
+      }
+      .metric em {
+        font-style: normal;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .playback {
+        padding: 18px 20px;
+        background: var(--surface);
+        border-top: 1px solid var(--line);
+      }
+      .track {
+        height: 34px;
+        position: relative;
+        margin: 11px 0;
+        max-width: 100%;
+        background: linear-gradient(90deg, #e1e9f7, #e1e9f7) center/100% 1px no-repeat;
+      }
+      .dot {
+        position: absolute;
+        top: 5px;
+        left: 0;
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        background: var(--blue);
+        will-change: transform;
+      }
+      .dot.second {
+        background: var(--gold);
+        border-radius: 5px;
+      }
+      .track-name {
+        position: absolute;
+        right: 4px;
+        top: 7px;
+        font-size: 11px;
+        color: var(--muted);
+        background: var(--surface);
+        padding-left: 10px;
+      }
+      .transport {
+        display: flex;
+        align-items: center;
+        gap: 15px;
+        margin-top: 13px;
+      }
+      .transport input {
+        flex: 1;
+        min-width: 70px;
+      }
+      .transport output {
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        min-width: 70px;
+        text-align: right;
+      }
+      .transport button {
+        min-width: 73px;
+      }
+      .split {
+        display: grid;
+        grid-template-columns: 1.1fr 1fr;
+        gap: 25px;
+      }
+      .note {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 12px;
+      }
+      .fit {
+        padding: 18px 20px;
+      }
+      .fit code {
+        font:
+          12px/1.65 ui-monospace,
+          SFMono-Regular,
+          monospace;
+        overflow-wrap: anywhere;
+        display: block;
+        max-height: 125px;
+        overflow: auto;
+        background: var(--surface);
+        padding: 12px;
+        border-radius: 5px;
+        margin: 8px 0;
+      }
+      .capture {
+        padding: 20px;
+      }
+      .fields {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 13px;
+        margin-top: 17px;
+      }
+      .fields label {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 5px;
+      }
+      .fields input {
+        width: 100%;
+        font-variant-numeric: tabular-nums;
+      }
+      .presets {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin: 13px 0;
+      }
+      .presets button {
+        padding: 5px 10px;
+        font-size: 12px;
+      }
+      .status {
+        border-left: 3px solid var(--blue);
+        padding: 11px 13px;
+        background: var(--surface);
+        margin-top: 20px;
+      }
+      .status strong {
+        font-size: 15px;
+        display: block;
+      }
+      .status p {
+        font-size: 12px;
+        color: var(--muted);
+        margin: 3px 0 0;
+      }
+      .status[data-state='outside-window'] {
+        border-color: var(--gold);
+      }
+      .status[data-state='inconclusive'] {
+        border-color: #7b6089;
+      }
+      .scope {
+        border-top: 1px solid var(--line);
+        padding-top: 23px;
+        display: grid;
+        grid-template-columns: 1fr 2fr;
+        gap: 30px;
+      }
+      .scope p {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      footer {
+        padding-top: 20px;
+        padding-bottom: 36px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      #motion-message {
+        color: var(--blue);
+        font-size: 12px;
+        margin-top: 8px;
+        min-height: 19px;
+      }
+      a {
+        color: var(--blue);
+        text-underline-offset: 3px;
+      }
+      .tiny {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      @media (max-width: 720px) {
+        header,
+        main,
+        footer {
+          padding-left: 18px;
+          padding-right: 18px;
+        }
+        .split {
+          grid-template-columns: 1fr;
+        }
+        .section-head {
+          display: block;
+        }
+        .metric {
+          padding: 12px 10px;
+        }
+        .metric strong {
+          font-size: 20px;
+        }
+        .legend {
+          margin-top: 10px;
+        }
+        .scope {
+          grid-template-columns: 1fr;
+          gap: 4px;
+        }
+        .toolbar {
+          padding: 14px;
+        }
+        .chart-wrap {
+          padding: 13px 10px 0;
+        }
+        .metric small {
+          font-size: 10px;
+        }
+        .fields {
+          gap: 10px;
+        }
+        nav {
+          font-size: 11px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <nav aria-label="Product">
+        <span class="brand"><span class="wordmark">▰</span> MATCHAKIT</span
+        ><span class="pill">Interactive library preview</span>
+      </nav>
+      <h1>See where the motion differs.</h1>
+      <p class="lede">
+        Compare positions on one clock. Change a curve or its timing and see the error the animation leaves
+        between its endpoints.
+      </p>
+      <span class="tiny">Generated control data · runs entirely in your browser</span>
+    </header>
+    <main>
+      <section aria-labelledby="motion-heading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow">01 / Motion comparison</div>
+            <h2 id="motion-heading">Compare the full transition</h2>
+            <p class="tiny">Reference moves 120 px over 600 ms with an ease-out curve.</p>
+          </div>
+          <div class="legend"><span>Reference</span><span class="candidate">Candidate</span></div>
+        </div>
+        <div class="panel">
+          <div class="toolbar">
+            <label for="scenario"
+              >Candidate
+              <select id="scenario">
+                <option value="same">Same curve and timing</option>
+                <option value="easing" selected>Linear easing</option>
+                <option value="duration">20% longer duration</option>
+                <option value="delay">120 ms delayed start</option>
+              </select></label
+            ><span class="tiny">49 fixed observations · 20 ms intervals</span>
+          </div>
+          <div class="chart-wrap">
+            <svg
+              id="chart"
+              class="chart"
+              viewBox="0 0 900 270"
+              role="img"
+              aria-labelledby="chart-title chart-desc"
+            >
+              <title id="chart-title">Reference and candidate displacement over time</title>
+              <desc id="chart-desc">
+                The blue curve is the reference. The amber curve is the candidate. Both use the same
+                observation times.
+              </desc>
+              <g id="grid"></g>
+              <path id="ref-path" fill="none" stroke="#2157e8" stroke-width="3" />
+              <path
+                id="candidate-path"
+                fill="none"
+                stroke="#cf730d"
+                stroke-width="3"
+                stroke-dasharray="6 4"
+              />
+              <line id="cursor" y1="19" y2="228" stroke="#15213a" stroke-width="1" stroke-dasharray="3 5" />
+              <circle id="ref-point" r="5" fill="#2157e8" />
+              <circle id="candidate-point" r="5" fill="#cf730d" />
+            </svg>
+          </div>
+          <div class="metrics" aria-live="polite">
+            <div class="metric">
+              <small>Largest difference</small><strong id="max-error">—</strong> <em>px</em>
+            </div>
+            <div class="metric"><small>At time</small><strong id="worst-time">—</strong> <em>ms</em></div>
+            <div class="metric">
+              <small>End difference</small><strong id="end-error">—</strong> <em>px</em>
+            </div>
+          </div>
+          <div class="playback">
+            <div class="track">
+              <span id="ref-dot" class="dot"></span><span class="track-name">Reference</span>
+            </div>
+            <div class="track">
+              <span id="candidate-dot" class="dot second"></span><span class="track-name">Candidate</span>
+            </div>
+            <div class="transport">
+              <button id="play" type="button" aria-pressed="false">Play</button
+              ><label for="scrubber" class="tiny">Time</label
+              ><input
+                id="scrubber"
+                type="range"
+                min="0"
+                max="960"
+                step="1"
+                value="300"
+                aria-label="Animation time"
+              /><output id="clock" for="scrubber">300 ms</output>
+            </div>
+            <div id="motion-message" role="status"></div>
+          </div>
+        </div>
+      </section>
+      <section class="split">
+        <div>
+          <div class="eyebrow">02 / Fit an observed track</div>
+          <h2>Fit the reference to CSS</h2>
+          <p class="tiny">
+            The fitter estimates a curve from the reference positions. Change the error budget to update its
+            CSS output.
+          </p>
+          <div class="panel fit">
+            <label for="budget"
+              >Error budget <input id="budget" type="range" min="0.1" max="3" step="0.1" value="0.5" /><output
+                id="budget-value"
+                for="budget"
+                >0.5 px</output
+              ></label
+            ><code id="fit-css">Loading the fitter…</code>
+            <p id="fit-detail" class="tiny"></p>
+            <p class="note">
+              This fit uses its input samples only. It has no independent holdout recording. Matching these
+              points cannot establish motion between them.
+            </p>
+          </div>
+        </div>
+        <div>
+          <div class="eyebrow">03 / Capture timing</div>
+          <h2>Did the shot land in its window?</h2>
+          <p class="tiny">
+            All values use one clock in milliseconds. Allowed start is 445–550 ms. Capture must finish by 550
+            ms.
+          </p>
+          <div class="panel capture">
+            <div class="presets" aria-label="Capture examples">
+              <button id="on-time" type="button">On time</button
+              ><button id="late" type="button">Late finish</button
+              ><button id="invalid" type="button">Missing clock</button>
+            </div>
+            <div class="fields">
+              <label for="before"
+                >Before screenshot (ms)<input id="before" type="number" value="460" step="1" /></label
+              ><label for="after"
+                >After screenshot (ms)<input id="after" type="number" value="480" step="1"
+              /></label>
+            </div>
+            <div id="capture-status" class="status" role="status">
+              <strong id="capture-title"></strong>
+              <p id="capture-reason"></p>
+            </div>
+            <p class="note">
+              Checks timing evidence only. Image loading, pixels and visible state require their own
+              observations.
+            </p>
+          </div>
+        </div>
+      </section>
+      <section class="scope">
+        <h2>What this preview establishes</h2>
+        <p>
+          The charts use known, generated trajectories and fixed timestamps. A shared clock makes the
+          differences observable. Real recordings can have missing frames, changing subjects and uncertain
+          clocks. These libraries report diagnostics. They do not certify an entire website clone or an
+          end-to-end test.
+        </p>
+      </section>
+    </main>
+    <footer>Matchakit · motion-fit + capture-ready · Apache-2.0 · No uploads or external services.</footer>
+    <!-- APP -->
+  </body>
+</html>

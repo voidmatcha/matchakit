@@ -1,0 +1,61 @@
+{
+  "name": "@matchakit/capture-ready",
+  "version": "0.0.1",
+  "type": "module",
+  "description": "Inspect one browser capture for observable blockers without polling or changing the page.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/voidmatcha/matchakit.git",
+    "directory": "packages/capture-ready"
+  },
+  "homepage": "https://github.com/voidmatcha/matchakit/tree/main/packages/capture-ready#readme",
+  "bugs": {
+    "url": "https://github.com/voidmatcha/matchakit/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/cjs/index.cjs",
+  "module": "./src/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "browser": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./src/index.js"
+      },
+      "module": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./src/index.js"
+      },
+      "import": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.cts",
+        "default": "./dist/cjs/index.cjs"
+      },
+      "default": "./src/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src/*.js",
+    "LICENSE.txt",
+    "CHANGELOG.md"
+  ],
+  "sideEffects": false,
+  "keywords": [
+    "playwright",
+    "animation",
+    "testing",
+    "screenshot",
+    "diagnostics",
+    "visual-testing"
+  ],
+  "scripts": {
+    "prepack": "node ../../build.cjs capture-ready"
+  }
+}

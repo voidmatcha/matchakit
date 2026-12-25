@@ -1,0 +1,154 @@
+{
+  "name": "@matchakit/motion-fit",
+  "version": "0.0.1",
+  "type": "module",
+  "description": "Fit CSS easing to a measured displacement and report ambiguity in pixels.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/voidmatcha/matchakit.git",
+    "directory": "packages/motion-fit"
+  },
+  "homepage": "https://github.com/voidmatcha/matchakit/tree/main/packages/motion-fit#readme",
+  "bugs": {
+    "url": "https://github.com/voidmatcha/matchakit/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/cjs/index.cjs",
+  "module": "./src/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "browser": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./src/index.js"
+      },
+      "module": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./src/index.js"
+      },
+      "import": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.cts",
+        "default": "./dist/cjs/index.cjs"
+      },
+      "default": "./src/index.js"
+    },
+    "./compare": {
+      "browser": {
+        "types": "./dist/types/compare.d.ts",
+        "default": "./src/compare.js"
+      },
+      "module": {
+        "types": "./dist/types/compare.d.ts",
+        "default": "./src/compare.js"
+      },
+      "import": {
+        "types": "./dist/types/compare.d.ts",
+        "default": "./dist/esm/compare.js"
+      },
+      "require": {
+        "types": "./dist/cjs/compare.d.cts",
+        "default": "./dist/cjs/compare.cjs"
+      },
+      "default": "./src/compare.js"
+    },
+    "./assert": {
+      "browser": {
+        "types": "./dist/types/assert.d.ts",
+        "default": "./src/assert.js"
+      },
+      "module": {
+        "types": "./dist/types/assert.d.ts",
+        "default": "./src/assert.js"
+      },
+      "import": {
+        "types": "./dist/types/assert.d.ts",
+        "default": "./dist/esm/assert.js"
+      },
+      "require": {
+        "types": "./dist/cjs/assert.d.cts",
+        "default": "./dist/cjs/assert.cjs"
+      },
+      "default": "./src/assert.js"
+    },
+    "./probe": {
+      "browser": {
+        "types": "./dist/types/probe.d.ts",
+        "default": "./src/public-probe.js"
+      },
+      "module": {
+        "types": "./dist/types/probe.d.ts",
+        "default": "./src/public-probe.js"
+      },
+      "import": {
+        "types": "./dist/types/probe.d.ts",
+        "default": "./dist/esm/probe.js"
+      },
+      "require": {
+        "types": "./dist/cjs/probe.d.cts",
+        "default": "./dist/cjs/probe.cjs"
+      },
+      "default": "./src/public-probe.js"
+    },
+    "./timing": {
+      "browser": {
+        "types": "./dist/types/timing.d.ts",
+        "default": "./src/timing.js"
+      },
+      "module": {
+        "types": "./dist/types/timing.d.ts",
+        "default": "./src/timing.js"
+      },
+      "import": {
+        "types": "./dist/types/timing.d.ts",
+        "default": "./dist/esm/timing.js"
+      },
+      "require": {
+        "types": "./dist/cjs/timing.d.cts",
+        "default": "./dist/cjs/timing.cjs"
+      },
+      "default": "./src/timing.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src/*.js",
+    "LICENSE.txt",
+    "CHANGELOG.md",
+    "docs/advanced-recipes.md"
+  ],
+  "sideEffects": false,
+  "keywords": [
+    "playwright",
+    "animation",
+    "testing",
+    "easing",
+    "motion",
+    "regression"
+  ],
+  "scripts": {
+    "prepack": "node ../../build.cjs motion-fit"
+  },
+  "typesVersions": {
+    "*": {
+      "compare": [
+        "dist/types/compare.d.ts"
+      ],
+      "assert": [
+        "dist/types/assert.d.ts"
+      ],
+      "probe": [
+        "dist/types/probe.d.ts"
+      ],
+      "timing": [
+        "dist/types/timing.d.ts"
+      ]
+    }
+  }
+}

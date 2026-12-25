@@ -1,0 +1,46 @@
+name: Matchakit
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+      - run: npm test
+      - run: npm run pack:verify
+      - run: npm run benchmark
+      - run: npm run benchmark:packed
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.6
+      - name: Install Chromium for offline browser checks
+        run: |
+          node_modules/.bin/playwright-core install --with-deps chromium
+          echo "UI_CLONE_CHROMIUM_PATH=$(node -p 'require("playwright-core").chromium.executablePath()')" >> "$GITHUB_ENV"
+      - run: npm run test:browser
+      - run: npm run test:runtimes
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: 22
+      - run: node scripts/consumer.mjs node
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: 20
+      - run: node scripts/consumer.mjs node

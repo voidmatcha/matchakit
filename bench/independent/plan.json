@@ -1,0 +1,145 @@
+{
+  "protocol": "smooth-motion-independent-v1",
+  "declaredBeforeRunning": true,
+  "declaredAt": "2026-12-22T02:08:11.592765+00:00",
+  "budgetPx": 0.5,
+  "durationMs": 960,
+  "amplitudePx": 137,
+  "trainingStepMs": 48,
+  "denseStepMs": 1,
+  "strata": [
+    "exact",
+    "deterministic-noise-0.15px"
+  ],
+  "noiseRule": "0.15 * sin(17*i + 0.7), applied only to training positions",
+  "functions": [
+    [
+      "power-1.4",
+      "power",
+      1.4
+    ],
+    [
+      "power-2.7",
+      "power",
+      2.7
+    ],
+    [
+      "power-3.8",
+      "power",
+      3.8
+    ],
+    [
+      "power-5.7",
+      "power",
+      5.7
+    ],
+    [
+      "out-power-1.6",
+      "outpower",
+      1.6
+    ],
+    [
+      "out-power-2.3",
+      "outpower",
+      2.3
+    ],
+    [
+      "out-power-3.4",
+      "outpower",
+      3.4
+    ],
+    [
+      "out-power-5.5",
+      "outpower",
+      5.5
+    ],
+    [
+      "exponential-3.3",
+      "exponential",
+      3.3
+    ],
+    [
+      "exponential-6.7",
+      "exponential",
+      6.7
+    ],
+    [
+      "cosine-half",
+      "cosine",
+      0
+    ],
+    [
+      "logistic-9",
+      "logistic",
+      9
+    ],
+    [
+      "arctangent-5",
+      "arctangent",
+      5
+    ],
+    [
+      "smootherstep",
+      "smootherstep",
+      0
+    ],
+    [
+      "shifted-smootherstep",
+      "shifted",
+      0
+    ],
+    [
+      "sine-shift-monotone",
+      "sinewiggle",
+      0
+    ],
+    [
+      "damped-5-14",
+      "damped",
+      0
+    ],
+    [
+      "two-cycles",
+      "cycles",
+      0
+    ],
+    [
+      "triangle-return",
+      "triangle",
+      0
+    ],
+    [
+      "asymmetric-return",
+      "asymmetric",
+      0
+    ],
+    [
+      "step-at-0.37",
+      "step",
+      0
+    ],
+    [
+      "three-level-jumps",
+      "jumps",
+      0
+    ],
+    [
+      "invisible-needle",
+      "needle",
+      0
+    ],
+    [
+      "flat",
+      "flat",
+      0
+    ]
+  ],
+  "scoreRule": "Evaluate 961 fresh clean truth positions. A missing/nonfinite prediction is unknown. Keep refusals and errors. No case-specific tuning.",
+  "comparison": "Compare smooth candidate and effective opt-in output against default fitMotion. Refusal uses unchanged default output. Gains/losses mean dense .5px threshold crossings; also report continuous peak-error differences.",
+  "runtimeGuardMs": 30000,
+  "limitations": [
+    "Author-authored holdout corpus, not blind third-party assessment",
+    "No browser rendering or input-clock measurement",
+    "No universal accuracy guarantee"
+  ]
+}
