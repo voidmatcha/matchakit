@@ -10,7 +10,7 @@ export type Sample = {
   resolutionMs?: number | null;
 };
 export type Insufficient = { status: 'insufficient'; reason: string };
-type ErrorSummary = { css: string; rmsePx: number; maxErrorPx: number };
+export type ErrorSummary = { css: string; rmsePx: number; maxErrorPx: number };
 export type CubicFit =
   | Insufficient
   | (ErrorSummary & {
@@ -88,21 +88,6 @@ export type Analysis = {
   windowed: WindowFit;
   sourceSpring?: SourceSpring;
 };
-export declare function fitCubic(rows: readonly Sample[], options?: { pixelStep?: number }): CubicFit;
-export declare function sampleCubic(
-  normalizedTime: number,
-  points: readonly [number, number, number, number],
-): number;
-export declare function fitSteps(
-  rows: readonly Sample[],
-  options?: { pixelStep?: number; maxErrorPx?: number },
-): StepsFit;
-export declare function fitLinear(rows: readonly Sample[], options?: { maxErrorPx?: number }): LinearFit;
-export declare function readTrack(input: unknown, options?: { axis?: 'x' | 'y' }): Track;
-export declare function analyzeTrack(
-  input: unknown,
-  options?: { axis?: 'x' | 'y'; maxErrorPx?: number },
-): Analysis;
 
 export type SpringFit =
   | Insufficient
@@ -169,7 +154,7 @@ export type SourceTiming = {
   gridTimesMs: number[];
   unresolvedTimesMs: number[];
 };
-type ValidationFold = {
+export type ValidationFold = {
   phase: number;
   model: string;
   sampleCount: number;
@@ -298,25 +283,6 @@ export type Comparison = {
   startErrorPx: number;
   endErrorPx: number;
 };
-export declare function fitSpring(
-  rows: readonly Sample[],
-  options?: { pixelStep?: number; maxErrorPx?: number },
-): SpringFit;
-export declare function splitMotion(rows: readonly Sample[], options?: { pixelStep?: number }): Split;
-export declare function fitMotion(
-  input: unknown,
-  options?: {
-    axis?: 'x' | 'y';
-    maxErrorPx?: number;
-    validate?: boolean;
-    fineTimesMs?: readonly number[];
-    keyframeTimesMs?: readonly number[];
-    sourceKeyframeTimesMs?: readonly number[];
-    sourceClock?: SourceClock;
-    holdout?: unknown;
-    schedule?: { fit: readonly number[]; holdout: readonly number[]; maxGapMs?: number; fineTimesMs?: readonly number[] };
-  },
-): MotionFit;
 export type Acquisition = {
   nearHoldoutMs?: Array<[number, number]>;
   excessPairsMs?: Array<[number, number]>;
@@ -384,15 +350,6 @@ export type SeekableResult = {
   refinements: number;
   unresolvedIntervalsMs: Array<[number, number]>;
 };
-export declare function fitSeekableMotion(options: SeekableOptions): Promise<SeekableResult>;
-export declare function playback(
-  report: MotionFit | Analysis | ObservedHold,
-  options?: {
-    /** Emit a known terminal end jump as a zero-duration set at the clip end. */
-    terminalSet?: boolean;
-  },
-): Playback;
-export declare function samplePlayback(plan: Playback, elapsedMs: number): number;
 export type PlaybackCoverage = {
   count: number;
   maxErrorPx: number | null;
@@ -400,23 +357,6 @@ export type PlaybackCoverage = {
   missing: number[];
   outside: number[];
 };
-/** One forward animation. Both clocks use elapsed milliseconds from their own zero. */
-export declare function inspectPlaybackClocks(
-  plan: Playback,
-  frames: readonly (Omit<Sample, 'readbackMs' | 'resolutionMs'> & { animationMs: number | null })[],
-): {
-  diagnosticOnly: true;
-  acceptanceEligible: false;
-  sampleCount: number;
-  input: PlaybackCoverage;
-  animation: PlaybackCoverage;
-  paired: { count: number; inputMaxErrorPx: number | null; animationMaxErrorPx: number | null };
-};
-export declare function compareMotion(
-  reference: unknown,
-  candidate: unknown,
-  options?: { axis?: 'x' | 'y' },
-): Comparison;
 export type MotionLimits = {
   maxErrorPx: number;
   maxRmsePx?: number;
@@ -425,11 +365,6 @@ export type MotionLimits = {
   maxGapMs?: number;
   expectedTimesMs?: readonly number[];
 };
-export declare function assertMotion(
-  reference: unknown,
-  candidate: unknown,
-  options: MotionLimits,
-): Comparison;
 
 export type PairedSample = { ms: number; referencePx: number; candidatePx: number };
 export type KeyframeTiming = {
@@ -443,11 +378,6 @@ export type KeyframeTiming = {
   };
   keyframes: readonly { computedOffset: number | null }[];
 };
-export declare function keyframeTimes(items: readonly KeyframeTiming[]): number[];
-export declare function probeKeyframeClock(
-  item: KeyframeTiming,
-  progressAt: (ms: number) => number | null | Promise<number | null>,
-): Promise<SourceClock>;
 export type PairedReading = PairedSample & {
   referenceReadbackMs?: number;
   candidateReadbackMs?: number;
@@ -485,7 +415,6 @@ export type ProbeResult = {
   requestsMs: number[];
   samples: PairedSample[];
 };
-export declare function probeMotion(options: ProbeOptions): Promise<ProbeResult>;
 
 export type FitExplanation = {
   diagnosticOnly: true;
@@ -494,8 +423,6 @@ export type FitExplanation = {
   reasons: string[];
   limitations: ['between-sample-motion-unverified', 'clone-fidelity-unverified'];
 };
-/** Describe evidence for a fit without estimating a confidence probability. */
-export declare function explainFit(fit: MotionFit): FitExplanation;
 
 export type MotionReadPlan = {
   readonly diagnosticOnly: true;
@@ -508,14 +435,6 @@ export type MotionReadPlan = {
   readonly additionalTimesMs: readonly number[];
   readonly fitTimesMs: readonly number[];
 };
-/** Request independent positions on a seekable clock without changing any existing verdict. */
-export declare function planMotionReads(samples: readonly Sample[], options?: {
-  seekable?: boolean;
-  sourceKeyframeTimesMs?: readonly number[];
-  reservedTimesMs?: readonly number[];
-  maxExtraSamples?: number;
-  maxErrorPx?: number;
-}): MotionReadPlan;
 
 export type FrameDecay = {
   readonly diagnosticOnly: true;
@@ -527,32 +446,10 @@ export type FrameDecay = {
       readonly cvErrorPx: number; readonly maxErrorPx: number; readonly subjectKnown: boolean;
       readonly limitations: readonly string[] }
 );
-/** Estimate one exponential on the observed update clock. Never derive frame from elapsed time. */
-export declare function fitFrameDecay(input: readonly (Sample & { frame: number })[]): FrameDecay;
 export type FrameObservation = {
   frame: number; rafMs: number; ms: number; endMs: number; px: Record<string, number>;
 };
 export type PointerInput = 'pointermove' | 'pointerdown' | 'pointerup';
-/** Keys stay bound to one node. An input key marked allowLoss can disappear permanently. */
-export declare function observeInputFrames(
-  type: 'wheel' | PointerInput,
-  read: () => readonly { key: string; node: { readonly isConnected: boolean }; value: number; allowLoss?: boolean }[],
-  count?: number, timeoutMs?: number,
-  signal?: {
-    readonly aborted: boolean;
-    addEventListener(type: 'abort', listener: () => void, options: { once: boolean }): void;
-    removeEventListener(type: 'abort', listener: () => void): void;
-  },
-): Promise<{
-  diagnosticOnly: true; acceptanceEligible: false; previousRafMs: number | null;
-  eventMs: number; inputMs: number;
-  action: { clientX: number; clientY: number; targetKeys: string[] } & (
-    | { type: 'wheel'; deltaMode: number; deltaX: number; deltaY: number }
-    | { type: PointerInput; button: number; pointerType: string }
-  );
-  input: Omit<FrameObservation, 'rafMs'> & { rafMs: null }; frames: FrameObservation[];
-  lostKeys?: { key: string; frame: number }[];
-}>;
 // A rejected capture can expose an incomplete prefix at error.partial.
 export type InterruptedInput = {
   status: 'incomplete'; diagnosticOnly: true; acceptanceEligible: false;
@@ -563,11 +460,6 @@ export type InterruptedInput = {
   frames: FrameObservation[];
   lostKeys?: { key: string; frame: number }[];
 };
-/** Project the unrounded state using an independently known controller and display timestamps. */
-export declare function projectFrameDecay(rafTimesMs: readonly number[], options: {
-  startPx: number; targetPx: number; fraction: number; snapPx?: number;
-  clock: 'per-frame' | { previousRafMs: number; intervalMs: number; maxDeltaMs: number };
-}): { readonly diagnosticOnly: true; readonly acceptanceEligible: false; readonly positions: readonly number[] };
 
 /** Initial state at input dispatch. targetPx is the destination before this gesture. */
 export type WheelState = {
@@ -577,10 +469,6 @@ export type WheelRule = { wheelMultiplier: number; roundTarget: boolean } & (
   | { lerp: number; durationMs?: never; samples?: never }
   | { durationMs: number; samples: readonly number[]; lerp?: never }
 );
-export declare function projectWheelScroll(timesMs: readonly number[], input: WheelState, rule: WheelRule): {
-  readonly diagnosticOnly: true; readonly acceptanceEligible: false;
-  readonly targetPx: number; readonly positions: readonly number[];
-};
 export type ScrollBox = readonly [x: number, y: number, width: number, height: number];
 export type ScrollLayerRow = { readonly scrollPx: number; readonly box: ScrollBox };
 export type ScrollLayerCurve = {
@@ -609,58 +497,14 @@ export type ScrollLayer = {
       readonly reversible?: { readonly observed: number; readonly maxErrorPx: number; readonly directionalMaxErrorPx: number };
       readonly directions: Readonly<Record<'down' | 'up', ScrollLayerCurve>> }
 );
-/** Include the pre-input row on each direction. Calibrate one stable subject at a time. */
-export declare function fitScrollLayer(
-  down: readonly ScrollLayerRow[], up: readonly ScrollLayerRow[],
-  options?: { validation?: { down: readonly ScrollLayerRow[]; up: readonly ScrollLayerRow[] } },
-): ScrollLayer;
 export type ScrollLegModel = {
   readonly schemaVersion: 1; readonly diagnosticOnly: true; readonly acceptanceEligible: false;
   readonly kind: 'leg'; readonly direction: 'down' | 'up'; readonly curve: ScrollLayerCurve;
-};
-/** Fit one direction only. The fit must reproduce both calibration and confirmation. */
-export declare function fitScrollLeg(
-  direction: 'down' | 'up', training: readonly ScrollLayerRow[], confirmation: readonly ScrollLayerRow[],
-): {
-  readonly diagnosticOnly: true; readonly acceptanceEligible: false;
-  readonly model: ScrollLegModel | null;
-  readonly calibration: ScrollLayerValidation & { readonly layoutErrorPx: number | null };
-  readonly validation: ScrollLayerValidation & { readonly layoutErrorPx: number | null };
-};
-export declare function projectScrollLayer(
-  model: ScrollLayer | ScrollLegModel, direction: 'down' | 'up', offsetsPx: readonly number[],
-): {
-  readonly diagnosticOnly: true; readonly acceptanceEligible: false; readonly boxes: readonly (ScrollBox | null)[];
-  readonly sensitivity: { readonly maxLagEffectPx: number | null; readonly maxCalibrationSpreadPx: number };
 };
 
 export type ScrollEase =
   | 'linear' | 'expo.out' | `power${1 | 2 | 3 | 4}.${'in' | 'out' | 'inOut'}`
   | readonly [number, number, number, number];
-
-/** Normalized response of a retargetable numeric scrub from a settled scroll offset. */
-export declare function projectScrollScrub(
-  frames: readonly { ms: number; scrollPx: number }[],
-  initialScrollPx: number,
-  rule: { startPx: number; endPx: number; durationMs: number; ease: ScrollEase },
-): {
-  readonly diagnosticOnly: true; readonly acceptanceEligible: false;
-  readonly progress: readonly number[]; readonly triggerIndices: readonly number[]; readonly settled: boolean;
-};
-
-/** Project one settled monotone leg with a source-verified scroll event rule. */
-export declare function projectScrollTween(
-  frames: readonly { ms: number; scrollPx: number }[],
-  state: { startPx: number; scrollPx: number; lastTriggerPx?: number },
-  rule: {
-    targetPx: number; durationMs: number; thresholdPx: number;
-    ease: ScrollEase;
-  } & ({ repeat: true; restartAtPx?: never } | { repeat: false; restartAtPx?: number }),
-): {
-  readonly diagnosticOnly: true; readonly acceptanceEligible: false;
-  readonly positions: readonly number[]; readonly triggerIndices: readonly number[];
-  readonly lastTriggerPx: number; readonly settled: boolean;
-};
 
 export type TimedScrollRow = { readonly ms: number; readonly scrollPx: number };
 export type ScrollInertiaTrial = Readonly<Record<'down' | 'up', readonly (TimedScrollRow & ScrollLayerRow)[]>> & {
@@ -692,10 +536,6 @@ export type ScrollInertiaModel = {
   };
   readonly calibration: { readonly trials: number; readonly distanceGroups: number; readonly withHistory: boolean };
 };
-export declare function fitScrollInertia(trials: readonly ScrollInertiaTrial[]): ScrollInertiaModel;
-export declare function projectScrollInertia(
-  model: ScrollInertiaModel, rows: readonly TimedScrollRow[], options?: { history?: readonly TimedScrollRow[] },
-): { readonly diagnosticOnly: true; readonly acceptanceEligible: false; readonly boxes: readonly (ScrollBox | null)[] };
 
 export type ScrollTrialPlan = {
   roles: readonly string[]; timesMs: readonly number[]; deltaY: number; clientX: number; clientY: number;
@@ -735,10 +575,6 @@ export type ScrollLayerReport = {
     referenceResidualOnsetMs: number | null; candidateResidualOnsetMs: number | null;
   }[];
 };
-/** One controlled wheel input. The post-input grid excludes the initial row, boxes and offsets include it. */
-export declare function compareScrollLayers(trial: {
-  plan: ScrollTrialPlan; reference: ScrollCapture | null; candidate: ScrollCapture | ScrollProjection | null;
-}): ScrollLayerReport;
 export type ScrollRepeatReport = {
   diagnosticOnly: true; acceptanceEligible: false; kind: 'repeats'; visual: 'unmeasured';
   status: ScrollMetric['status']; tolerancePx: 0.5; visits: number; pairCount: number;
@@ -748,10 +584,6 @@ export type ScrollRepeatReport = {
     minimumWorstErrorPx: number | null; incompatibleFrames: number[] | null;
   }[];
 };
-/** Compare two through eight independently captured visits, retaining null visits as gaps. */
-export declare function compareScrollRepeats(trial: {
-  plan: ScrollTrialPlan; captures: readonly (ScrollCapture | null)[];
-}): ScrollRepeatReport;
 
 export type ScrollPhaseCapture = ScrollCapture & {
   paired: boolean; hold: number; problem?: string | null;
@@ -761,37 +593,3 @@ export type ScrollPhaseCapture = ScrollCapture & {
   events: readonly { kind: 'scroll'; trusted: boolean; ms: number; tick: number; serial: number }[];
 };
 export type ScrollPhaseStatus = 'changed' | 'stable' | 'unmeasured';
-/** Same-tick movement only. Never substitutes a second observation into a score. */
-export declare function inspectScrollPhases(trial: {
-  plan: ScrollTrialPlan; holdMs: number; capture: ScrollPhaseCapture | null;
-}): {
-  diagnosticOnly: true; acceptanceEligible: false; visual: 'unmeasured';
-  status: ScrollPhaseStatus; holdMs: number; scrollEventFrames: number[] | null;
-  rows: {
-    role: string; status: ScrollPhaseStatus; reason: string | null;
-    maxShiftPx: number | null; changedFrames: number[] | null; changedWithScroll: number[] | null;
-  }[];
-};
-
-/** Read the local, uneased fraction for one normal iteration. Does not sample geometry. */
-export declare function readEffectClock(animation: {
-  readonly currentTime: unknown;
-  readonly effect: { getComputedTiming(): unknown } | null;
-} | null):
-  | { status: 'unmeasured'; fraction: null; reason: string }
-  | {
-      status: 'measured'; unit: 'ms' | 'percent'; time: number; delay: number; duration: number;
-      phase: 'before' | 'active' | 'after'; fraction: number;
-    };
-
-/** Conditional replay only. Supply independently projected offsets and observed event ordering. */
-export declare function replayScrollDelivery(input: {
-  inputMs: number; timesMs: readonly number[]; offsetsPx: readonly number[];
-  paired: boolean; marks: ScrollPhaseCapture['marks']; events: ScrollPhaseCapture['events'];
-  follow: readonly Omit<ScrollPhaseCapture['follow'][number], 'px'>[];
-}): {
-  diagnosticOnly: true; acceptanceEligible: false; kind: 'delivery-replay';
-} & (
-  | { status: 'replayed'; callback: number[]; follow: number[] | null }
-  | { status: 'unmeasured'; reason: string; callback: null; follow: null }
-);
