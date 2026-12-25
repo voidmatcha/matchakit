@@ -10,8 +10,8 @@ import {
   samplePlayback,
   sampleCubic,
 } from '@matchakit/motion-fit';
-import { stepCuts } from '../../packages/motion-fit/src/steps.js';
-import { fitShortLeg } from '../../packages/motion-fit/src/cubic.js';
+import { stepCuts } from '../../packages/motion-fit/dist/module/steps.js';
+import { fitShortLeg } from '../../packages/motion-fit/dist/module/cubic.js';
 
 const earlier = 0.5 - Number.EPSILON / 4;
 const clock = (middle = earlier) => ({

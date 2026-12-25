@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fitSeekableMotion } from '@matchakit/motion-fit';
-import { tightenJumps } from '../../packages/motion-fit/src/refinement.js';
+import { tightenJumps } from '../../packages/motion-fit/dist/module/refinement.js';
 
 test('distinct markers cannot collapse into one runtime endpoint', async () => {
   for (const start of [0, 500.001]) {

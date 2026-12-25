@@ -12,7 +12,10 @@ const plan = JSON.parse(bytes);
 const expected = (await readFile(resolve(home, 'plan.sha256'), 'utf8')).split(' ')[0];
 const hash = (b) => createHash('sha256').update(b).digest('hex');
 assert.equal(hash(bytes), expected, 'Predeclared plan changed');
-const archive = resolve(process.argv[2] ?? resolve(artifacts, 'packs/matchakit-motion-fit-0.0.1.tgz'));
+const packs = resolve(artifacts, 'packs');
+const packed = async () =>
+  JSON.parse(await readFile(resolve(packs, 'manifest.json'), 'utf8')).find((r) => r.name === '@matchakit/motion-fit');
+const archive = resolve(process.argv[2] ?? resolve(packs, (await packed()).filename));
 const archiveHash = hash(await readFile(archive));
 const { fitMotion, playback, samplePlayback } = scratch((dir) => {
   install(dir, [archive]);

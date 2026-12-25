@@ -50,7 +50,7 @@ test('an explicit ramp check respects the remaining budget and clock separation'
 });
 
 test('both straight leg solvers support disjoint ramp checks without probing holds or curves', async () => {
-  const { rampChecks } = await import('../../packages/motion-fit/src/refinement.js');
+  const { rampChecks } = await import('../../packages/motion-fit/dist/module/refinement.js');
   const hold = { selected: 'hold' };
   const leg = {
     selected: 'linear', startMs: 11, durationMs: 8, fromPx: 5, toPx: -5,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { flatWindowConflict } from '../../packages/motion-fit/src/window.js';
+import { flatWindowConflict } from '../../packages/motion-fit/dist/module/window.js';
 import { analyzeTrack } from '@matchakit/motion-fit';
 
 function fixture(times, reverse = false, level = 82) {

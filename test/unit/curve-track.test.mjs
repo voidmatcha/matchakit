@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readTrack } from '../../packages/motion-fit/src/track.js';
+import { readTrack } from '../../packages/motion-fit/dist/module/track.js';
 import { fitMotion } from '@matchakit/motion-fit';
 
 const samples = () => [

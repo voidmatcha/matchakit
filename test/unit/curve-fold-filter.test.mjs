@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeTrack, fitMotion, playback, samplePlayback } from '@matchakit/motion-fit';
-import { rejectFoldCubic } from '../../packages/motion-fit/src/window.js';
+import { rejectFoldCubic } from '../../packages/motion-fit/dist/module/window.js';
 
 test('only a shared interior contradiction can reject all cubic alternatives in a fold', () => {
   const stairs = Array.from({ length: 81 }, (_, ms) => ({ ms, px: Math.floor(ms / 10) * 20 }));

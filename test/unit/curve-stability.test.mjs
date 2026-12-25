@@ -6,7 +6,7 @@ import {
   playback,
   samplePlayback,
 } from '@matchakit/motion-fit';
-import { stepCuts } from '../../packages/motion-fit/src/steps.js';
+import { stepCuts } from '../../packages/motion-fit/dist/module/steps.js';
 
 // No fold has access to the removed keyframe or its position. Reconstruct
 // each prediction independently from the public, unvalidated solver.

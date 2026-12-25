@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { playback, samplePlayback } from '../../packages/motion-fit/src/playback.js';
+import { playback, samplePlayback } from '../../packages/motion-fit/dist/module/playback.js';
 import { analyzeTrack } from '@matchakit/motion-fit';
 
 const track = (selected = 'linear', css = 'linear', extra = {}) => ({

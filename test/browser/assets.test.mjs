@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-import { inspectCapture } from '../../packages/capture-ready/src/index.js';
+import { inspectCapture } from '../../packages/capture-ready/dist/module/index.js';
 
 const browserPath = process.env.UI_CLONE_CHROMIUM_PATH;
 const pixel =

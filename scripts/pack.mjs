@@ -18,7 +18,7 @@ scratch((dir) => {
   for (const tool of ['typescript', 'prettier']) {
     symlinkSync(join(root, 'node_modules', tool), join(project, 'node_modules', tool), 'junction');
   }
-  for (const name of ['package.json', 'build.cjs', 'packages']) {
+  for (const name of ['package.json', 'build.cjs', 'tsconfig.json', 'packages']) {
     cpSync(join(root, name), join(project, name), {
       recursive: true,
       filter: (path) => !['node_modules', 'dist'].includes(basename(path)),
@@ -50,13 +50,13 @@ scratch((dir) => {
       'dist/cjs/index.cjs',
       'dist/cjs/index.d.cts',
       'dist/types/index.d.ts',
-      'src/index.js',
+      'dist/module/index.js',
     ])
       assert(files.has(entry), entry);
     assert(
       ![...files].some(
         (f) =>
-          !guides.includes(f) && !/^(?:src\/[^/]+\.js|dist\/(?:cjs|esm|types)\/[\w.-]+|(?:CHANGELOG|README)\.md|package\.json|LICENSE\.txt)$/.test(
+          !guides.includes(f) && !/^(?:dist\/(?:cjs|esm|module|types)\/[\w.-]+|(?:CHANGELOG|README)\.md|package\.json|LICENSE\.txt)$/.test(
             f,
           ),
       ),

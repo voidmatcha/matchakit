@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   fitScrollLayer,
   projectScrollLayer,
-} from '../../packages/motion-fit/src/layer.js';
+} from '../../packages/motion-fit/dist/module/layer.js';
 
 const row = (scrollPx, y, width = 100) => ({
   scrollPx,

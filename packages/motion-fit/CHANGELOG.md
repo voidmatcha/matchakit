@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.2
+
+- Write the library in TypeScript and generate its type declarations from the source. Every documented function and its results stay the same.
+- Ship the browser and bundler files from `dist/module` instead of `src`.
+- Remove `fitSmoothMotion`, `refineMotion` and `translateKeyframes`. The Node build of 0.0.1 still contained these undocumented functions by mistake. The browser build did not.
+
 ## 0.0.1
 
 First release.

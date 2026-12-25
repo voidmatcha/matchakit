@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertMotion } from '../../packages/motion-fit/src/assert.js';
+import { assertMotion } from '../../packages/motion-fit/dist/module/assert.js';
 
 const rows = (times, px = 0) => times.map((ms) => ({ ms, px }));
 const accepted = (a, b, options) => {

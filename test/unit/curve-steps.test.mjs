@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fitSteps } from '../../packages/motion-fit/src/steps.js';
+import { fitSteps } from '../../packages/motion-fit/dist/module/steps.js';
 
 // Build plateaus analytically, with irregular samples on both sides of jumps.
 function staircase(count, { reverse = false, rounded = false } = {}) {

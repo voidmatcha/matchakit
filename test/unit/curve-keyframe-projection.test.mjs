@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { keyframeTimes } from '../../packages/motion-fit/src/probe.js';
+import { keyframeTimes } from '../../packages/motion-fit/dist/module/probe.js';
 import { probeKeyframeClock } from '@matchakit/motion-fit';
 
 const effect = (offsets, timing = {}) => ({
