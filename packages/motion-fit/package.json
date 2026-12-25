@@ -4,6 +4,15 @@
   "type": "module",
   "description": "Fit CSS easing to a measured displacement and report ambiguity in pixels.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/voidmatcha/matchakit.git",
+    "directory": "packages/motion-fit"
+  },
+  "homepage": "https://github.com/voidmatcha/matchakit/tree/main/packages/motion-fit#readme",
+  "bugs": {
+    "url": "https://github.com/voidmatcha/matchakit/issues"
+  },
   "engines": {
     "node": ">=20"
   },

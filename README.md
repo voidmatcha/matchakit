@@ -13,7 +13,7 @@
 | Package | Use it when |
 | --- | --- |
 | [@matchakit/motion-fit](packages/motion-fit/README.md) | A screenshot test passes, but the menu opens with a different feel. It shows where the movement differs, in pixels, and finds the easing. |
-| [@matchakit/capture-ready](packages/capture-ready/README.md) | A screenshot test is flaky. It records what was still loading or moving. |
+| [@matchakit/capture-ready](packages/capture-ready/README.md) | You capture a frame mid-animation. It records whether the images had loaded and how late the picture was. |
 
 These two are the start. Matchakit is meant to grow into other small gaps in everyday web work, one package at a time.
 

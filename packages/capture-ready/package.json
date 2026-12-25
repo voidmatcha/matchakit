@@ -4,6 +4,15 @@
   "type": "module",
   "description": "Inspect one browser capture for observable blockers without polling or changing the page.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/voidmatcha/matchakit.git",
+    "directory": "packages/capture-ready"
+  },
+  "homepage": "https://github.com/voidmatcha/matchakit/tree/main/packages/capture-ready#readme",
+  "bugs": {
+    "url": "https://github.com/voidmatcha/matchakit/issues"
+  },
   "engines": {
     "node": ">=20"
   },
