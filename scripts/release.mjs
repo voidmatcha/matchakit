@@ -1,4 +1,4 @@
-// Check a release tag such as motion-fit-v0.0.2 and stage exactly the verified archive for publishing.
+// Check a release tag such as @matchakit/motion-fit@0.0.2 and stage exactly the verified archive for publishing.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { artifacts, names, root } from './tooling.mjs';
 
 const tag = process.argv[2] ?? '';
-const [, name, version] = tag.match(/^([a-z-]+)-v(\d+\.\d+\.\d+)$/) ?? [];
+const [, name, version] = tag.match(/^@matchakit\/([a-z-]+)@(\d+\.\d+\.\d+)$/) ?? [];
 assert(names.includes(name), 'Unknown release tag: ' + tag);
 const folder = join(root, 'packages', name);
 const pkg = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
