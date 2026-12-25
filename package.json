@@ -8,6 +8,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.6",
     "@changesets/cli": "3.2.0",
+    "@types/node": "24.19.5",
     "esbuild": "0.28.2",
     "playwright-core": "1.66.0",
     "prettier": "3.10.3",
@@ -21,15 +22,25 @@
     "version-packages": "changeset version && npm install --package-lock-only --ignore-scripts",
     "tag-packages": "changeset tag",
     "test": "npm run build && node test/imports.mjs && node test/check.mjs && npm run typecheck && npm run test:unit && npm run test:examples",
-    "typecheck": "tsc -p . && tsc --ignoreConfig --strict --noEmit --target es2022 --module NodeNext test/check.mts test/check.cts && tsc --ignoreConfig --strict --noEmit --target es2022 --module Node16 test/check.mts test/check.cts && tsc --ignoreConfig --strict --noEmit --target es2022 --module preserve --moduleResolution bundler test/check.mts",
-    "test:unit": "node --test --test-concurrency=2 test/unit/*.test.mjs",
+    "typecheck": "tsc -p . && tsc --ignoreConfig --strict --noEmit --target es2022 --module NodeNext test/check.mts test/check.cts && tsc --ignoreConfig --strict --noEmit --target es2022 --module Node16 test/check.mts test/check.cts && tsc --ignoreConfig --strict --noEmit --target es2022 --module preserve --moduleResolution bundler test/check.mts && tsc -p tsconfig.test.json",
+    "test:unit": "node --test --test-concurrency=2 test/unit/*.test.mts",
     "test:examples": "node --test examples/e2e-skills/after-failure.test.mjs && vitest run examples/vitest/motion.test.js",
     "pack:verify": "node scripts/pack.mjs && node scripts/consumer.mjs node && node scripts/consumer.mjs types && node scripts/consumer.mjs bundles",
-    "test:browser": "node --test --test-concurrency=1 test/browser/*.test.mjs && node scripts/consumer.mjs browser && npm run demo && node demo/smoke.mjs",
+    "test:browser": "node --test --test-concurrency=1 test/browser/*.test.mts && node scripts/consumer.mjs browser && npm run demo && node demo/smoke.mjs",
     "test:runtimes": "node scripts/consumer.mjs deno && node scripts/consumer.mjs bun && node scripts/consumer.mjs bun-browser",
     "benchmark": "node bench/run.mjs --assert",
     "demo": "node demo/build.mjs",
     "check": "npm test && npm run pack:verify && npm run benchmark && npm run benchmark:packed && npm run test:browser && npm run test:runtimes",
     "benchmark:packed": "node bench/independent/run.mjs"
+  },
+  "imports": {
+    "#motion-fit/*.js": {
+      "types": "./packages/motion-fit/dist/types/*.d.ts",
+      "default": "./packages/motion-fit/dist/module/*.js"
+    },
+    "#capture-ready/*.js": {
+      "types": "./packages/capture-ready/dist/types/*.d.ts",
+      "default": "./packages/capture-ready/dist/module/*.js"
+    }
   }
 }

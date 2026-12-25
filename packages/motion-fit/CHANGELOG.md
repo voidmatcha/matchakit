@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.4
+
+### Patch Changes
+
+- Export the `SegmentedMotion` type, so that `fit.segments` can be typed after its status is checked.
+- Describe the package on npm by the problem it solves.
+
 ## 0.0.3
 
 ### Patch Changes

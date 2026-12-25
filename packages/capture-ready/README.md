@@ -1,6 +1,6 @@
 # @matchakit/capture-ready
 
-Record what may have affected a screenshot at a particular moment. Inspect one target once, or check the screenshot interval on one monotonic clock. No polling, page edits or runtime dependencies.
+Find out whether a screenshot was taken too early or too late: images still loading, an animation still running, or a picture that finished after the moment you wanted. It looks once, changes nothing on the page and has no runtime dependencies.
 
 ```sh
 npm install --save-dev @matchakit/capture-ready
@@ -33,15 +33,17 @@ export async function recordCard(page) {
 }
 ```
 
-Supply an existing page and a selector matching one element in its document. The observation belongs to the instant of inspection. An observation after a failed test cannot establish the cause of that failure.
+Call `recordCard(page)` in your Playwright test right before the screenshot. The selector must match one element.
 
-- `blocked` reports visible obstacles such as a failed image, hidden target or running animation.
-- `inconclusive` records incomplete observations, including unavailable evaluation, ambiguous targets or CSS images with unknown readiness. Inspecting a CSS image URL does not establish a successful decode. The helper does not fetch the image again.
-- `clear` means no covered blocker was observed. It guarantees neither a future stable frame nor visual correctness. Occlusion, arbitrary canvas drawing, cross-frame content and unseen state changes remain possible.
+| Status | Meaning |
+| --- | --- |
+| `clear` | Nothing it checks was in the way. It does not compare the picture itself. |
+| `blocked` | Something visible was in the way, such as a failed image, a hidden element or a running animation. |
+| `inconclusive` | It could not tell, for example because the selector matched two elements. |
 
-Call `recordCard(page)` from your existing Playwright test after navigation. For example, `await page.setContent('<article class="card">Ready</article>'); await recordCard(page);` prints `clear []` when that single target has no covered blockers. The application owns browser creation, navigation and screenshots; Matchakit inspects an existing page. Install Playwright separately if your project does not already use it.
+`reasons` names each cause. Install Playwright separately if your project does not use it yet.
 
-The library supports Node 20 or newer, ESM and CommonJS with TypeScript declarations. Bundlers using the `browser` or `module` condition can include just the timing helper. Standard Node import and require share one runtime. All results have `diagnosticOnly: true` and `acceptanceEligible: false`.
+Works with Node 20 or newer, ESM, CommonJS and TypeScript.
 
 ## Changelog
 
