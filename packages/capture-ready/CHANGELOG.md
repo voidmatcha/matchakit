@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.3
+
+### Patch Changes
+
+- Describe the package on npm by the problem it solves.
+
 ## 0.0.2
 
 - Write the library in TypeScript and generate its type declarations from the source. The API and the results stay the same.

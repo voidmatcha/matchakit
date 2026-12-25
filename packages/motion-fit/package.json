@@ -1,6 +1,6 @@
 {
   "name": "@matchakit/motion-fit",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "type": "module",
   "description": "Compare CSS animations between two pages in pixels at every moment, and find the cubic-bezier easing behind a recorded movement. Works with Playwright.",
   "license": "Apache-2.0",

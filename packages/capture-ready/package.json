@@ -1,6 +1,6 @@
 {
   "name": "@matchakit/capture-ready",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "type": "module",
   "description": "Check whether a Playwright screenshot was taken too early or late, with images still loading or animations still running.",
   "license": "Apache-2.0",
