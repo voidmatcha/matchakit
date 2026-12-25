@@ -1,50 +1,88 @@
+import type { Analysis, MotionFit, ObservedHold, Playback, Points } from './types.js';
 import { jumpResolutionMs } from './steps.js';
 import { sampleCubic } from './cubic.js';
 
-const plans = new WeakMap();
+type Model = 'linear' | 'cubic' | 'steps' | 'windowed' | 'spring' | 'hold';
+type Stop = [number, number];
+type Ease = (t: number) => number;
+type Fit = {
+  css?: string;
+  status?: string;
+  count?: number;
+  clock?: string;
+  sourceCutsMs?: number[];
+  sourceLevelsPx?: number[];
+};
+type Segment = {
+  startMs: number;
+  durationMs: number;
+  fromPx: number;
+  toPx: number;
+  selected: string | null;
+  hold?: Fit;
+  linear?: Fit;
+  cubic?: Fit;
+  steps?: Fit;
+  windowed?: Fit;
+  spring?: Fit;
+};
+type Report = Segment & {
+  segments?: { status?: string; parts?: Segment[]; reasons?: string[] };
+  sourceCompletionMs?: number;
+};
+type StepLevels = { fromPx: number; toPx: number; steps: { count: number } };
+type PlanState = {
+  ends: number[];
+  completion: number | undefined;
+  originalEase: Ease | undefined;
+  seconds: boolean;
+};
+
+const plans = new WeakMap<Playback, PlanState>();
 // Only generated excursions may end at easing output zero. Keep
 // their interpolation target separate from the reported endpoint.
-const returnTargets = new WeakMap();
+const returnTargets = new WeakMap<Segment, number>();
 const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
-const fail = (reason) => {
+const fail: (reason: string) => never = (reason) => {
   throw new RangeError(`Invalid playback: ${reason}`);
 };
-const finite = (n) => typeof n === 'number' && Number.isFinite(n);
-const near = (a, b) => Math.abs(a - b) <= 16 * Number.EPSILON * Math.max(1, Math.abs(a), Math.abs(b));
-function number(text) {
+const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
+const near = (a: number, b: number) =>
+  Math.abs(a - b) <= 16 * Number.EPSILON * Math.max(1, Math.abs(a), Math.abs(b));
+function number(text: string) {
   if (!numeric.test(text) || !finite(Number(text))) fail('CSS number');
   return Number(text);
 }
-function linearStops(css, last = 1) {
+function linearStops(css: string, last = 1) {
   if (css.length > 524288) fail('CSS easing');
   const match = /^linear\(([^()]*)\)$/.exec(css);
   if (!match) fail('linear syntax');
   const fields = match[1].split(',');
   if (fields.length < 2 || fields.length > 4096) fail('linear stop count');
-  const stops = fields.map((field) => {
+  const stops = fields.map((field): Stop => {
     const tokens = field.trim().split(/\s+/);
     if (tokens.length !== 2 || !tokens[1].endsWith('%')) fail('explicit linear stops required');
     return [number(tokens[1].slice(0, -1)) / 100, number(tokens[0])];
   });
-  if (stops[0][0] !== 0 || stops[0][1] !== 0 || stops.at(-1)[0] !== 1 || stops.at(-1)[1] !== last)
+  if (stops[0][0] !== 0 || stops[0][1] !== 0 || stops.at(-1)![0] !== 1 || stops.at(-1)![1] !== last)
     fail('linear endpoints');
   if (stops.some(([t], i) => t < 0 || t > 1 || (i && t <= stops[i - 1][0]))) fail('linear stop order');
   return stops;
 }
 
-function easing(css, last = 1) {
+function easing(css: string | undefined, last = 1) {
   if (typeof css !== 'string' || css.length > 524288) fail('CSS easing');
   css = css.trim();
-  let evaluate;
-  if (css === 'linear') evaluate = (t) => t;
+  let evaluate: Ease;
+  if (css === 'linear') evaluate = (t: number) => t;
   else if (/^cubic-bezier\(/.test(css)) {
     const match = /^cubic-bezier\(([^()]*)\)$/.exec(css);
     if (!match) fail('cubic syntax');
     const points = match[1].split(',').map((s) => number(s.trim()));
     if (points.length !== 4) fail('cubic coordinates');
     // Validate the control range using the same evaluator as the fitter.
-    sampleCubic(0, points);
-    evaluate = (t) => sampleCubic(t, points);
+    sampleCubic(0, points as Points);
+    evaluate = (t) => sampleCubic(t, points as Points);
   } else if (/^steps\(/.test(css)) {
     const match = /^steps\(\s*([1-9]\d*)\s*,\s*(end|jump-none)\s*\)$/.exec(css);
     if (!match) fail('steps syntax');
@@ -69,14 +107,14 @@ function easing(css, last = 1) {
       return x * (1 - u) + y * u;
     };
   } else fail('unsupported easing');
-  return (t) => {
+  return (t: number) => {
     if (!finite(t) || t < 0 || t > 1) fail('progress outside 0..1');
     const value = evaluate(t);
     if (!finite(value)) fail('nonfinite easing result');
     return value;
   };
 }
-function range(report) {
+function range(report: Segment) {
   if (
     !report ||
     typeof report !== 'object' ||
@@ -97,7 +135,7 @@ function range(report) {
 // Preserve recorded levels only if they can all come from one staircase.
 // A renderer can store the two endpoints and each intermediate translation
 // at single precision. Test the entire sequence, without changing the values.
-export function matchesStepLevels(part, levels) {
+export function matchesStepLevels(part: StepLevels, levels: number[] | undefined) {
   const { count } = part.steps;
   if (!Array.isArray(levels) || levels.length !== count - 1) return false;
   const values = [part.fromPx, ...levels, part.toPx];
@@ -110,7 +148,7 @@ export function matchesStepLevels(part, levels) {
   // Use open midpoint bounds to exclude ties at a rounding boundary.
   const floats = new Float32Array(1);
   const bits = new Uint32Array(floats.buffer);
-  const ranges = [];
+  const ranges: { lo: number; hi: number }[] = [];
   let low = -Infinity,
     high = Infinity;
   for (let j = 0; j < values.length; j++) {
@@ -138,14 +176,14 @@ export function matchesStepLevels(part, levels) {
 // Keep the fitted step count and distances. A standalone CSS tween
 // resets progress at its local origin, so emit independently timed
 // one-step tweens when that origin would shift an exact crossing.
-function timedSteps(part) {
+function timedSteps(part: Segment): Segment[] {
   const cuts = part?.steps?.sourceCutsMs;
   if (cuts === undefined) {
     if (part?.steps?.sourceLevelsPx !== undefined) fail('source step levels without cuts');
     return [part];
   }
   range(part);
-  const { count, css, status } = part.steps;
+  const { count, css, status } = part.steps! as Fit & { count: number };
   if (
     part.selected !== 'steps' ||
     status !== 'approximation' ||
@@ -158,9 +196,10 @@ function timedSteps(part) {
   )
     fail('source step count');
   const times = [part.startMs, ...cuts, part.startMs + part.durationMs];
-  const levels = part.steps.sourceLevelsPx;
-  if (levels !== undefined && !matchesStepLevels(part, levels)) fail('source step levels');
-  const value = (j) => {
+  const levels = part.steps!.sourceLevelsPx;
+  if (levels !== undefined && !matchesStepLevels(part as Segment & StepLevels, levels))
+    fail('source step levels');
+  const value = (j: number) => {
     if (j === 0) return part.fromPx;
     if (j === count) return part.toPx;
     return levels?.[j - 1] ?? part.fromPx + (part.toPx - part.fromPx) * (j / count);
@@ -184,40 +223,67 @@ function timedSteps(part) {
 // Chromium can snap to either endpoint of a submillisecond tween.
 // Extend it into the neighboring straight segments and encode the
 // original joins as interior stops. Preserve any drift on both sides.
-function padRamp(parts) {
-  const a = parts[0], b = parts[1], c = parts.at(-1);
+function padRamp(parts: Segment[]): Segment[] {
+  const a = parts[0],
+    b = parts[1],
+    c = parts.at(-1)!;
   const pad = jumpResolutionMs;
-  const straight = (p) => p.selected === 'linear' && p.linear?.status === 'approximation' &&
-    p.linear.css === 'linear(0 0%, 1 100%)' && p.fromPx !== p.toPx;
-  if (parts.length < 3 || parts.length > 4095 || !(a.durationMs > pad && c.durationMs > pad) ||
-      !(c.startMs - b.startMs < 1) || ![a, c].every((p) => p.selected === 'hold' || straight(p)))
+  const straight = (p: Segment) =>
+    p.selected === 'linear' &&
+    p.linear?.status === 'approximation' &&
+    p.linear.css === 'linear(0 0%, 1 100%)' &&
+    p.fromPx !== p.toPx;
+  if (
+    parts.length < 3 ||
+    parts.length > 4095 ||
+    !(a.durationMs > pad && c.durationMs > pad) ||
+    !(c.startMs - b.startMs < 1) ||
+    ![a, c].every((p) => p.selected === 'hold' || straight(p))
+  )
     return parts;
   parts.forEach(range);
-  const start = b.startMs - pad, end = c.startMs + pad;
-  if (!(start > a.startMs && start < b.startMs && end > c.startMs &&
-        end < c.startMs + c.durationMs)) return parts;
+  const start = b.startMs - pad,
+    end = c.startMs + pad;
+  if (!(start > a.startMs && start < b.startMs && end > c.startMs && end < c.startMs + c.durationMs))
+    return parts;
   const durationMs = end - start;
   const fromPx = a.toPx + (a.fromPx - a.toPx) * ((b.startMs - start) / a.durationMs);
   const toPx = c.fromPx + (c.toPx - c.fromPx) * ((end - c.startMs) / c.durationMs);
-  const returning = fromPx === toPx && a.selected === 'hold' && c.selected === 'hold' &&
-    parts.length === 4 && a.fromPx === a.toPx && c.fromPx === c.toPx;
+  const returning =
+    fromPx === toPx &&
+    a.selected === 'hold' &&
+    c.selected === 'hold' &&
+    parts.length === 4 &&
+    a.fromPx === a.toPx &&
+    c.fromPx === c.toPx;
   const span = (returning ? b.toPx : toPx) - fromPx;
-  if (!Number.isFinite(span) || !span || (straight(a) && a.fromPx === fromPx) ||
-      (straight(c) && c.toPx === toPx)) return parts;
+  if (
+    !Number.isFinite(span) ||
+    !span ||
+    (straight(a) && a.fromPx === fromPx) ||
+    (straight(c) && c.toPx === toPx)
+  )
+    return parts;
   const stops = ['0 0%'];
   let previous = 0;
   for (let i = 1; i < parts.length; i++) {
-    const part = parts[i], prior = parts[i - 1];
+    const part = parts[i],
+      prior = parts[i - 1];
     if (prior.startMs + prior.durationMs !== part.startMs || prior.toPx !== part.fromPx) return parts;
     if (i < parts.length - 1) {
       if (!straight(part)) return parts;
       // An overshoot can also use interior stops. Avoid amplifying
       // endpoint rounding when extrapolating beyond the two rests.
-      if ((part.toPx - part.fromPx) * span <= 0 &&
-          (a.selected !== 'hold' || c.selected !== 'hold' ||
-           Math.fround(fromPx) !== fromPx || Math.fround(toPx) !== toPx)) return parts;
+      if (
+        (part.toPx - part.fromPx) * span <= 0 &&
+        (a.selected !== 'hold' ||
+          c.selected !== 'hold' ||
+          Math.fround(fromPx) !== fromPx ||
+          Math.fround(toPx) !== toPx)
+      )
+        return parts;
     }
-    const percent = (part.startMs - start) / durationMs * 100;
+    const percent = ((part.startMs - start) / durationMs) * 100;
     const value = (part.fromPx - fromPx) / span;
     if (!Number.isFinite(value) || !(previous < percent / 100 && percent / 100 < 1)) return parts;
     previous = percent / 100;
@@ -236,15 +302,32 @@ function padRamp(parts) {
 // Borrow time from the adjoining straight portion, not across another
 // bend. The old join becomes an interior CSS stop. Use local times so
 // an absolute origin cannot round away a short leg.
-function edgeStops(part) {
-  if (part.selected === 'hold' && part.fromPx === part.toPx) return [[0, 0], [1, 1]];
-  if (part.selected !== 'linear' || part.linear?.status !== 'approximation' ||
-      part.fromPx === part.toPx || typeof part.linear.css !== 'string' ||
-      !part.linear.css.trim().startsWith('linear(')) return;
+function edgeStops(part: Segment): Stop[] | undefined {
+  if (part.selected === 'hold' && part.fromPx === part.toPx)
+    return [
+      [0, 0],
+      [1, 1],
+    ];
+  if (
+    part.selected !== 'linear' ||
+    part.linear?.status !== 'approximation' ||
+    part.fromPx === part.toPx ||
+    typeof part.linear.css !== 'string' ||
+    !part.linear.css.trim().startsWith('linear(')
+  )
+    return;
   return linearStops(part.linear.css.trim());
 }
 
-function rebase(part, stops, shift, startMs, durationMs, fromPx, toPx) {
+function rebase(
+  part: Segment,
+  stops: Stop[],
+  shift: number,
+  startMs: number,
+  durationMs: number,
+  fromPx: number,
+  toPx: number,
+): Segment | undefined {
   const updated = { ...part, startMs, durationMs, fromPx, toPx };
   if (part.selected === 'hold') return updated;
   const span = toPx - fromPx;
@@ -258,30 +341,55 @@ function rebase(part, stops, shift, startMs, durationMs, fromPx, toPx) {
     fields.push(y + ' ' + percent + '%');
     previous = percent / 100;
   }
-  return { ...updated, linear: { status: 'approximation', css: 'linear(' + fields.join(', ') + ', 1 100%)' } };
+  return {
+    ...updated,
+    linear: { status: 'approximation', css: 'linear(' + fields.join(', ') + ', 1 100%)' },
+  };
 }
 
 // A compact reversal can encode its two rests as flat portions of
 // linear() curves. Recover their local edges before padding the turn.
-function padTurn(parts) {
+function padTurn(parts: Segment[]): Segment[] {
   if (parts.length !== 2) return parts;
   const [left, right] = parts;
-  const stops = (part) => part.selected === 'windowed' && part.windowed?.status === 'ambiguous' &&
-    typeof part.windowed.css === 'string' && part.windowed.css.startsWith('linear(')
-    ? linearStops(part.windowed.css) : edgeStops(part);
-  const a = stops(left), b = stops(right);
-  if (a?.length !== 3 || b?.length !== 3 || a[1][1] !== 0 || b[1][1] !== 1 ||
-      left.durationMs !== right.startMs - left.startMs) return parts;
+  const stops = (part: Segment) =>
+    part.selected === 'windowed' &&
+    part.windowed?.status === 'ambiguous' &&
+    typeof part.windowed.css === 'string' &&
+    part.windowed.css.startsWith('linear(')
+      ? linearStops(part.windowed.css)
+      : edgeStops(part);
+  const a = stops(left),
+    b = stops(right);
+  if (
+    a?.length !== 3 ||
+    b?.length !== 3 ||
+    a[1][1] !== 0 ||
+    b[1][1] !== 1 ||
+    left.durationMs !== right.startMs - left.startMs
+  )
+    return parts;
   const offset = a[1][0] * left.durationMs;
   const begin = left.startMs + offset;
   const end = right.startMs + b[1][0] * right.durationMs;
-  if (begin - left.startMs !== offset ||
-      end - left.startMs !== left.durationMs + b[1][0] * right.durationMs) return parts;
-  if (!(left.startMs < begin && begin < right.startMs && right.startMs < end &&
-        end < right.startMs + right.durationMs && end - begin < 1)) return parts;
+  if (begin - left.startMs !== offset || end - left.startMs !== left.durationMs + b[1][0] * right.durationMs)
+    return parts;
+  if (!(
+    left.startMs < begin &&
+    begin < right.startMs &&
+    right.startMs < end &&
+    end < right.startMs + right.durationMs &&
+    end - begin < 1
+  ))
+    return parts;
   const line = { status: 'approximation', css: 'linear(0 0%, 1 100%)' };
-  const hold = (startMs, durationMs, px) => ({
-    startMs, durationMs, fromPx: px, toPx: px, selected: 'hold', hold: { css: 'linear' },
+  const hold = (startMs: number, durationMs: number, px: number) => ({
+    startMs,
+    durationMs,
+    fromPx: px,
+    toPx: px,
+    selected: 'hold',
+    hold: { css: 'linear' },
   });
   const padded = padRamp([
     hold(left.startMs, begin - left.startMs, left.fromPx),
@@ -292,38 +400,51 @@ function padTurn(parts) {
   return padded.length === 3 ? padded : parts;
 }
 
-function padLinearJoins(parts) {
+function padLinearJoins(parts: Segment[]) {
   const pad = jumpResolutionMs;
   for (let i = 1; i < parts.length; i++) {
-    const left = parts[i - 1], right = parts[i];
+    const left = parts[i - 1],
+      right = parts[i];
     if (left.durationMs !== right.startMs - left.startMs || left.toPx !== right.fromPx) continue;
-    const a = edgeStops(left), b = edgeStops(right);
+    const a = edgeStops(left),
+      b = edgeStops(right);
     if (!a || !b) continue;
-    const tail = (1 - a.at(-2)[0]) * left.durationMs;
+    const tail = (1 - a.at(-2)![0]) * left.durationMs;
     const head = b[1][0] * right.durationMs;
-    const extendLeft = left.selected === 'linear' && tail < 1 && head > 2 * pad &&
-      (head >= 1 || tail <= pad);
-    const extendRight = right.selected === 'linear' && head < 1 && tail > 2 * pad &&
-      (tail >= 1 || head <= pad);
+    const extendLeft = left.selected === 'linear' && tail < 1 && head > 2 * pad && (head >= 1 || tail <= pad);
+    const extendRight =
+      right.selected === 'linear' && head < 1 && tail > 2 * pad && (tail >= 1 || head <= pad);
     if (!extendLeft && !extendRight) continue;
     range(left);
     range(right);
     const start = right.startMs + (extendLeft ? pad : -pad);
     const delta = start - right.startMs;
-    if (!delta || !(start > left.startMs && start < right.startMs + right.durationMs) ||
-        !(delta > -tail && delta < head)) continue;
+    if (
+      !delta ||
+      !(start > left.startMs && start < right.startMs + right.durationMs) ||
+      !(delta > -tail && delta < head)
+    )
+      continue;
     const px = extendLeft
       ? right.fromPx + (delta / head) * b[1][1] * (right.toPx - right.fromPx)
-      : left.toPx + (delta / tail) * (1 - a.at(-2)[1]) * (left.toPx - left.fromPx);
-    const before = rebase(left, a.slice(1, extendLeft ? undefined : -1),
-      0, left.startMs, start - left.startMs, left.fromPx, px);
+      : left.toPx + (delta / tail) * (1 - a.at(-2)![1]) * (left.toPx - left.fromPx);
+    const before = rebase(
+      left,
+      a.slice(1, extendLeft ? undefined : -1),
+      0,
+      left.startMs,
+      start - left.startMs,
+      left.fromPx,
+      px,
+    );
     // Reuse an exact next boundary. Subtracting delta from the old
     // duration can leave a one-ULP discrepancy at the next join.
     const next = parts[i + 1];
-    const duration = next && right.durationMs === next.startMs - right.startMs
-      ? next.startMs - start : right.durationMs - delta;
-    const after = rebase(right, b.slice(extendRight ? 0 : 1, -1),
-      -delta, start, duration, px, right.toPx);
+    const duration =
+      next && right.durationMs === next.startMs - right.startMs
+        ? next.startMs - start
+        : right.durationMs - delta;
+    const after = rebase(right, b.slice(extendRight ? 0 : 1, -1), -delta, start, duration, px, right.toPx);
     if (!before || !after) continue;
     parts[i - 1] = before;
     parts[i] = after;
@@ -332,8 +453,8 @@ function padLinearJoins(parts) {
 
 // Check both clocks before moving any join and again on the emitted
 // timeline. Padding must not turn two coincident cuts into a valid ramp.
-function segmentEnds(report, source) {
-  const ends = [];
+function segmentEnds(report: Segment, source: Segment[]) {
+  const ends: number[] = [];
   let previousEnd = report.startMs,
     previousValue = report.fromPx,
     previousOffset = -1;
@@ -349,16 +470,18 @@ function segmentEnds(report, source) {
     if (offsetMs <= previousOffset || offsetMs >= report.durationMs) fail('collapsed segment offset');
     // A large absolute origin can make a real gap look like roundoff.
     // Verify continuity again on the elapsed clock used by consumers.
-    if (index ? !near(offsetMs, elapsedEnd) : offsetMs !== 0)
-      fail('segment gap or discontinuity');
+    if (index ? !near(offsetMs, elapsedEnd) : offsetMs !== 0) fail('segment gap or discontinuity');
     elapsedEnd = offsetMs + part.durationMs;
     previousOffset = offsetMs;
     previousEnd = end;
     previousValue = part.toPx;
     if (index) ends.push(offsetMs);
   }
-  if (!near(previousEnd, report.startMs + report.durationMs) ||
-      !near(elapsedEnd, report.durationMs) || previousValue !== report.toPx)
+  if (
+    !near(previousEnd, report.startMs + report.durationMs) ||
+    !near(elapsedEnd, report.durationMs) ||
+    previousValue !== report.toPx
+  )
     fail('segments must cover the full clip');
   // The final duration is already elapsed. Adding a large origin
   // and subtracting it again can discard its low bits.
@@ -373,14 +496,25 @@ function segmentEnds(report, source) {
 
 // Motion's tween type and GSAP both accept an easing callback and duration in
 // seconds. A baked full-duration easing includes its holds, so no delay is added.
-export function playback(report, options = {}) {
-  if (!options || typeof options !== 'object' || Array.isArray(options) ||
-      Reflect.ownKeys(options).some((key) => key !== 'terminalSet'))
+export function playback(
+  report: MotionFit | Analysis | ObservedHold,
+  options?: {
+    /** Emit a known terminal end jump as a zero-duration set at the clip end. */
+    terminalSet?: boolean;
+  },
+): Playback;
+export function playback(report: Report, options: { terminalSet?: boolean } = {}): Playback {
+  if (
+    !options ||
+    typeof options !== 'object' ||
+    Array.isArray(options) ||
+    Reflect.ownKeys(options).some((key) => key !== 'terminalSet')
+  )
     fail('playback options');
   const { terminalSet = false } = options;
   if (typeof terminalSet !== 'boolean') fail('terminalSet');
   range(report);
-  let source = [report];
+  let source: Segment[] = [report];
   if (report.selected === 'segments') {
     if (
       !report.segments ||
@@ -397,8 +531,8 @@ export function playback(report, options = {}) {
       if (source.length > 4096) fail('expanded segment parts');
     }
   }
-  if (report.selected === 'segments' && Array.isArray(report.segments.reasons)) {
-    const reasons = report.segments.reasons;
+  if (report.selected === 'segments' && Array.isArray(report.segments!.reasons)) {
+    const reasons = report.segments!.reasons!;
     const ramp = reasons.includes('estimated-clock-linear');
     const edges = reasons.includes('internal-hold') || reasons.includes('directional-reversal');
     if (ramp || edges) segmentEnds(report, source);
@@ -406,8 +540,7 @@ export function playback(report, options = {}) {
       const padded = padRamp(source);
       // A long plateau can separate multiple submillisecond ramps.
       // They need their own interior stops on both sides of the hold.
-      if (padded === source && !edges && source.some((p) => p.selected === 'hold'))
-        padLinearJoins(source);
+      if (padded === source && !edges && source.some((p) => p.selected === 'hold')) padLinearJoins(source);
       source = padded;
     }
     if (edges) {
@@ -416,16 +549,16 @@ export function playback(report, options = {}) {
     }
   }
   const completion = report.sourceCompletionMs;
-  let originalEase;
+  let originalEase: Ease | undefined;
   if (completion !== undefined) {
-    const last = source.at(-1);
+    const last = source.at(-1)!;
     const end = report.startMs + report.durationMs;
     range(last);
     if (
       !finite(completion) ||
       report.startMs !== 0 ||
       last.selected !== 'steps' ||
-      !/^steps\([1-9]\d*, end\)$/.test(last.steps?.css) ||
+      !/^steps\([1-9]\d*, end\)$/.test(last.steps?.css!) ||
       completion <= last.startMs ||
       completion >= end ||
       completion < end - jumpResolutionMs ||
@@ -434,7 +567,7 @@ export function playback(report, options = {}) {
       fail('source completion');
     // A single final step can become two holds without moving any
     // interior crossings. This also avoids a second CSS completion snap.
-    if (last.steps.css === 'steps(1, end)') {
+    if (last.steps!.css === 'steps(1, end)') {
       if (source.length >= 4096) fail('expanded segment parts');
       source[source.length - 1] = { ...last, durationMs: completion - last.startMs };
       source.push({
@@ -451,18 +584,26 @@ export function playback(report, options = {}) {
   // When the last jump belongs exactly to the clip end, keep the
   // staircase on its original clock and set the final value at that
   // offset. Only this generated endpoint may have zero duration.
-  const tail = source.at(-1);
-  if (terminalSet && completion === undefined && tail.selected === 'steps' &&
-      typeof tail.steps?.css === 'string' && /^steps\(\s*[1-9]\d*\s*,\s*end\s*\)$/.test(tail.steps.css.trim())) {
+  const tail = source.at(-1)!;
+  if (
+    terminalSet &&
+    completion === undefined &&
+    tail.selected === 'steps' &&
+    typeof tail.steps?.css === 'string' &&
+    /^steps\(\s*[1-9]\d*\s*,\s*end\s*\)$/.test(tail.steps.css.trim())
+  ) {
     if (source.length >= 4096) fail('expanded segment parts');
     source.push({
-      durationMs: 0, fromPx: tail.toPx, toPx: tail.toPx,
-      selected: 'hold', hold: { css: 'linear' },
-    });
+      durationMs: 0,
+      fromPx: tail.toPx,
+      toPx: tail.toPx,
+      selected: 'hold',
+      hold: { css: 'linear' },
+    } as Segment); // The terminal set has no start time of its own.
   }
   const parts = source.map((part, index) => {
     const offsetMs = index ? ends[index - 1] : 0;
-    const name = part.selected;
+    const name = part.selected as Model;
     if (!['linear', 'cubic', 'steps', 'windowed', 'spring', 'hold'].includes(name)) fail('selected model');
     const fit = part[name];
     if (!fit || fit.status === 'insufficient') fail('unavailable fit');
@@ -479,10 +620,10 @@ export function playback(report, options = {}) {
     const single = interior && css === 'steps(1, end)';
     let emitted = single ? 'linear' : css;
     let ease = easing(emitted, returning ? 0 : 1);
-    const cut = interior && (single || /^steps\(\s*(\d+)\s*,\s*end\s*\)$/.exec(css));
+    const cut = interior && (single || /^steps\(\s*(\d+)\s*,\s*end\s*\)$/.exec(css!));
     let toPx = returnTargets.get(part) ?? part.toPx;
     if (cut) {
-      const count = single ? 1 : Number(cut[1]);
+      const count = single ? 1 : Number((cut as RegExpExecArray)[1]);
       toPx = part.fromPx + ((count - 1) / count) * (part.toPx - part.fromPx);
       if (!single) {
         emitted = count === 1 ? 'linear' : 'steps(' + count + ', jump-none)';
@@ -494,8 +635,8 @@ export function playback(report, options = {}) {
     if (completion !== undefined && !interior && name === 'steps') {
       originalEase = ease;
       const threshold = (completion - part.startMs) / part.durationMs;
-      ease = (t) => {
-        const value = originalEase(t);
+      ease = (t: number) => {
+        const value = originalEase!(t);
         return t >= threshold ? 1 : value;
       };
     }
@@ -504,7 +645,7 @@ export function playback(report, options = {}) {
       fromPx: part.fromPx,
       toPx,
       ...(cut ? { jumpToPx: part.toPx } : {}),
-      css: emitted,
+      css: emitted!,
       motion: Object.freeze({ type: 'tween', duration: part.durationMs / 1000, ease }),
       gsap: Object.freeze({ duration: part.durationMs / 1000, ease }),
     });
@@ -514,11 +655,11 @@ export function playback(report, options = {}) {
     ends,
     completion,
     originalEase,
-    seconds: report.selected === 'steps' && report.steps.clock === 'seconds',
+    seconds: report.selected === 'steps' && report.steps!.clock === 'seconds',
   });
   return plan;
 }
-function partsOffset(start, origin) {
+function partsOffset(start: number, origin: number) {
   const value = start - origin;
   if (!finite(value) || value < 0) fail('negative segment offset');
   return value;
@@ -526,14 +667,14 @@ function partsOffset(start, origin) {
 
 // Plans contain closures and are immutable. Only a plan returned by playback
 // can be sampled. Elapsed time is relative to the original clip's startMs.
-export function samplePlayback(plan, elapsedMs) {
+export function samplePlayback(plan: Playback, elapsedMs: number): number {
   const state = plans.get(plan);
   if (!state || !finite(elapsedMs) || elapsedMs < 0 || elapsedMs > plan.durationMs)
     fail('sample time or plan');
   const { ends, seconds } = state;
   const parts = plan.parts;
   if (elapsedMs === plan.durationMs || (state.completion !== undefined && elapsedMs >= state.completion))
-    return parts.at(-1).toPx;
+    return parts.at(-1)!.toPx;
   let lo = 0,
     hi = parts.length - 1;
   while (lo < hi) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { projectScrollTween, projectScrollScrub } from '../../packages/motion-fit/src/index.js';
+import { projectScrollTween, projectScrollScrub } from '../../packages/motion-fit/dist/module/index.js';
 
 const state = { startPx: 0, scrollPx: 0 };
 const rule = { thresholdPx: 10, durationMs: 100, ease: 'linear', repeat: true, targetPx: 100 };

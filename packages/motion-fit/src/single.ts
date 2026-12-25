@@ -1,31 +1,35 @@
+import type { Analysis, CubicFit, WindowFit } from './types.js';
 import { fitCubic } from './cubic.js';
 import { fitLinear } from './linear.js';
 import { fitSteps } from './steps.js';
 import { fitWindow, rejectFoldCubic } from './window.js';
 import { readTrack } from './track.js';
 
+type Options = { axis?: 'x' | 'y'; maxErrorPx?: number };
+
 // A compact playback curve may have several interchangeable controls.
 // Keep all candidates, their caveats and the original measurement window.
-export function analyzeTrack(input, options = {}) {
+export function analyzeTrack(input: unknown, options: Options = {}): Analysis {
   return analyze(input, options, false);
 }
 
-export function analyzeFold(input, options) {
+export function analyzeFold(input: unknown, options?: Options) {
   return analyze(input, options, true);
 }
 
-function analyze(input, { axis, maxErrorPx } = {}, fold) {
+function analyze(input: unknown, { axis, maxErrorPx }: Options = {}, fold: boolean): Analysis {
   const { samples, pixelStep, sourceSpring } = readTrack(input, { axis });
   // Allow half a quantization step in addition to half a CSS pixel only
   // when no explicit sample-error budget was supplied.
   if (maxErrorPx === undefined) maxErrorPx = 0.5 + pixelStep / 2;
   if (!Number.isFinite(maxErrorPx) || maxErrorPx < 0) throw new RangeError('Invalid error limit');
-  const cubic = fold && !pixelStep && rejectFoldCubic(samples, maxErrorPx)
-    ? { status: 'insufficient', reason: 'incompatible-interior' }
-    : fitCubic(samples, { pixelStep });
+  const cubic: CubicFit =
+    fold && !pixelStep && rejectFoldCubic(samples, maxErrorPx)
+      ? { status: 'insufficient', reason: 'incompatible-interior' }
+      : fitCubic(samples, { pixelStep });
   const linear = fitLinear(samples, { maxErrorPx: Math.min(0.5, maxErrorPx) });
   const first = samples[0],
-    last = samples.at(-1);
+    last = samples.at(-1)!;
   if (!Number.isFinite(last.ms - first.ms) || !Number.isFinite(last.px - first.px))
     throw new RangeError('Invalid sample range');
   const straight =
@@ -38,12 +42,12 @@ function analyze(input, { axis, maxErrorPx } = {}, fold) {
     cubic.maxErrorPx <= maxErrorPx &&
     !cubic.reasons.includes('large-residual');
   const steps = fitSteps(samples, { pixelStep, maxErrorPx });
-  const windowed =
+  const windowed: WindowFit =
     steps.status === 'insufficient'
       ? fitWindow(samples, cubic, pixelStep, maxErrorPx)
       : { status: 'insufficient', reason: 'step-evidence' };
-  let selected = null,
-    selectionReason = 'no-eligible-curve';
+  let selected: Analysis['selected'] = null,
+    selectionReason: Analysis['selectionReason'] = 'no-eligible-curve';
   if (straight) {
     selected = 'linear';
     selectionReason = 'straight-line-within-resolution';

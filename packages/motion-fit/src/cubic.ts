@@ -1,15 +1,19 @@
+import type { CubicFit, Points, Sample } from './types.js';
 import { sampleRange, refuse } from './samples.js';
+
+type Vertex = { points: Points; rmsePx: number };
+type Position = Pick<Sample, 'ms' | 'px'>;
 
 // A monotone CSS time coordinate can have a zero derivative. Keep a
 // bracket even during Newton steps, then bisect flat or divergent cases.
-function parameter(x, a, b) {
+function parameter(x: number, a: number, b: number) {
   const c1 = 3 * a,
     c2 = 3 * b - 6 * a,
     c3 = 1 - c1 - c2;
   return invert(x, c1, c2, c3);
 }
 
-function invert(x, c1, c2, c3) {
+function invert(x: number, c1: number, c2: number, c3: number) {
   let lo = 0,
     hi = 1,
     t = x;
@@ -27,7 +31,7 @@ function invert(x, c1, c2, c3) {
   return t;
 }
 
-export function sampleCubic(x, points) {
+export function sampleCubic(x: number, points: readonly [number, number, number, number]): number {
   if (
     !Number.isFinite(x) ||
     x < 0 ||
@@ -50,17 +54,20 @@ export function sampleCubic(x, points) {
 
 // x coordinates determine the time mapping. For fixed x, solve the two
 // y coordinates by least squares. All residuals are in input pixels.
-export function fitCubic(rows, { pixelStep = 0 } = {}) {
+export function fitCubic(rows: readonly Sample[], { pixelStep = 0 }: { pixelStep?: number } = {}): CubicFit {
   return solveCubic(rows, pixelStep, 8);
 }
 
 // A short leg bounded by neighboring segments has five interior readings
 // for four controls. Require every four-point refit to predict the fifth.
 // These fits never change the public single-curve sample minimum.
-export function fitShortLeg(rows, maxErrorPx) {
+export function fitShortLeg(
+  rows: readonly Sample[],
+  maxErrorPx: number,
+): Exclude<CubicFit, { status: 'insufficient' }> | undefined {
   if (rows.length !== 7) return;
   const first = rows[0],
-    last = rows.at(-1);
+    last = rows.at(-1)!;
   const span = last.px - first.px,
     duration = last.ms - first.ms;
   const tolerance = Math.min(0.002, maxErrorPx / 8);
@@ -88,7 +95,7 @@ export function fitShortLeg(rows, maxErrorPx) {
 
 // A stable three-way sort preserves the search path even when losses tie.
 // Only swap adjacent, strictly out-of-order vertices.
-function orderTriangle(t) {
+function orderTriangle(t: Vertex[]) {
   if (t[0].rmsePx > t[1].rmsePx) swap(t, 0);
   if (t[1].rmsePx > t[2].rmsePx) {
     swap(t, 1);
@@ -96,23 +103,25 @@ function orderTriangle(t) {
   }
 }
 
-function swap(t, i) {
+function swap(t: Vertex[], i: number) {
   const v = t[i];
   t[i] = t[i + 1];
   t[i + 1] = v;
 }
 
-function solveCubic(rows, pixelStep, minimum) {
+function solveCubic(rows: readonly Sample[], pixelStep: number, minimum: number): CubicFit {
   if (!Number.isFinite(pixelStep) || pixelStep < 0) return refuse('invalid-pixel-step');
   const range = sampleRange(rows, minimum, pixelStep);
   if (range.status) return range;
   const { first, last, duration, span } = range;
 
   const n = rows.length - 2;
-  const times = new Array(n), positions = new Array(n);
+  const times: number[] = new Array(n),
+    positions: number[] = new Array(n);
   for (let i = 0; i < n; i++) {
     const row = rows[i + 1];
-    const t = (row.ms - first.ms) / duration, y = (row.px - first.px) / span;
+    const t = (row.ms - first.ms) / duration,
+      y = (row.px - first.px) / span;
     if (!Number.isFinite(y) || !(t > 0 && t < 1) || (i > 0 && t <= times[i - 1]))
       return refuse('unstable-fit');
     times[i] = t;
@@ -123,8 +132,8 @@ function solveCubic(rows, pixelStep, minimum) {
   const basis = new Float64Array(3 * n);
   // Clamping a simplex to the unit square can revisit the same edge
   // many times. Reuse only exact pairs within this one least-squares fit.
-  const edges = [new Map(), new Map(), new Map(), new Map()];
-  function solve(x1, x2) {
+  const edges: Array<Map<number, Vertex | null>> = [new Map(), new Map(), new Map(), new Map()];
+  function solve(x1: number, x2: number): Vertex | null {
     const vertical = x1 === 0 || x1 === 1;
     if (!vertical && x2 !== 0 && x2 !== 1) return evaluate(x1, x2);
     const edge = edges[vertical ? x1 : 2 + x2];
@@ -135,7 +144,7 @@ function solveCubic(rows, pixelStep, minimum) {
     edge.set(key, result);
     return result;
   }
-  function evaluate(x1, x2) {
+  function evaluate(x1: number, x2: number): Vertex | null {
     const c1 = 3 * x1,
       c2 = 3 * x2 - 6 * x1,
       c3 = 1 - c1 - c2;
@@ -175,23 +184,23 @@ function solveCubic(rows, pixelStep, minimum) {
     if (!Number.isFinite(error)) return null;
     return { points: [x1, y1, x2, y2], rmsePx: Math.sqrt(error / rows.length) };
   }
-  const grid = [];
+  const grid: Vertex[] = [];
   for (let i = 0; i <= 10; i++)
     for (let j = 0; j <= 10; j++) {
       const v = solve(i / 10, j / 10);
       if (v) grid.push(v);
     }
   if (!grid.length) return refuse('unstable-fit');
-  const ordered = (a, b) => a.rmsePx - b.rmsePx;
+  const ordered = (a: Vertex, b: Vertex) => a.rmsePx - b.rmsePx;
   // Bounded Nelder-Mead in two dimensions, with spatially distinct starts.
   // Optimize the pair together to follow narrow valleys in the loss.
-  const starts = [];
+  const starts: Vertex[] = [];
   for (const trial of grid.sort(ordered)) {
     if (starts.every((s) => Math.hypot(s.points[0] - trial.points[0], s.points[2] - trial.points[2]) > 0.11))
       starts.push(trial);
     if (starts.length === 5) break;
   }
-  function project(cx, cy, last, k) {
+  function project(cx: number, cy: number, last: Points, k: number) {
     const x = cx + k * (cx - last[0]);
     const y = cy + k * (cy - last[2]);
     return solve(Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y)));
@@ -203,7 +212,7 @@ function solveCubic(rows, pixelStep, minimum) {
         start,
         solve(a + (a < 0.5 ? 0.04 : -0.04), b),
         solve(a, b + (b < 0.5 ? 0.04 : -0.04)),
-      ];
+      ] as Vertex[];
       if (!triangle[1] || !triangle[2]) return start;
       for (let i = 0; i < 100; i++) {
         orderTriangle(triangle);
@@ -218,7 +227,12 @@ function solveCubic(rows, pixelStep, minimum) {
         } else if (reflected && reflected.rmsePx < mid.rmsePx) {
           triangle[2] = reflected;
         } else {
-          const contracted = project(cx, cy, last.points, reflected && reflected.rmsePx < last.rmsePx ? 0.5 : -0.5);
+          const contracted = project(
+            cx,
+            cy,
+            last.points,
+            reflected && reflected.rmsePx < last.rmsePx ? 0.5 : -0.5,
+          );
           if (contracted && contracted.rmsePx < Math.min(last.rmsePx, reflected?.rmsePx ?? Infinity)) {
             triangle[2] = contracted;
           } else {
@@ -234,20 +248,19 @@ function solveCubic(rows, pixelStep, minimum) {
     })
     .sort(ordered);
   // Report errors for the exported coordinates, including serialization.
-  const points = solutions[0].points.map((v) => Number(v.toFixed(8)));
-  const residuals = times.map((t, i) =>
-    Math.abs(first.px + sampleCubic(t, points) * span - rows[i + 1].px),
-  );
+  const points = solutions[0].points.map((v) => Number(v.toFixed(8))) as Points;
+  const residuals = times.map((t, i) => Math.abs(first.px + sampleCubic(t, points) * span - rows[i + 1].px));
   const best = {
     points,
     rmsePx: Math.hypot(...residuals) / Math.sqrt(rows.length),
     maxErrorPx: Math.max(...residuals),
   };
   if (!Number.isFinite(best.rmsePx)) return refuse('unstable-fit');
-  const reasons = [];
+  const reasons: string[] = [];
   const noise = Math.max(pixelStep / 2, 0.0001 * Math.abs(span));
   if (best.maxErrorPx > Math.max(1.5 * pixelStep, 0.0001 * Math.abs(span))) reasons.push('large-residual');
-  if (times.every((x, i) => Math.abs(x - positions[i]) * Math.abs(span) <= noise)) reasons.push('linear-equivalent');
+  if (times.every((x, i) => Math.abs(x - positions[i]) * Math.abs(span) <= noise))
+    reasons.push('linear-equivalent');
   // An idle lead-in or tail can look like an extreme easing. Keep the
   // original clock and surface the ambiguity rather than trimming the clip.
   if (
@@ -276,23 +289,23 @@ function solveCubic(rows, pixelStep, minimum) {
 // positions. Linearize the fitted curve at fixed times and project bounded
 // input errors through the least-squares solution. This is a local estimate,
 // not a statistical confidence interval or a guaranteed error bound.
-function sensitivity(times, points, pixelStep) {
+function sensitivity(times: number[], points: Points, pixelStep: number) {
   if (!pixelStep) return 0;
   const [x1, y1, x2, y2] = points;
-  function jacobian(x) {
+  function jacobian(x: number) {
     const u = parameter(x, x1, x2),
       s = 1 - u;
     const a = 3 * s * s * u,
       b = 3 * s * u * u;
-    const slope = (p, q) => s * s * p + 2 * u * s * (q - p) + u * u * (1 - q);
+    const slope = (p: number, q: number) => s * s * p + 2 * u * s * (q - p) + u * u * (1 - q);
     const dx = slope(x1, x2);
     if (dx < 1e-8) return null;
     const ratio = slope(y1, y2) / dx;
     return [-a * ratio, a, -b * ratio, b];
   }
-  const rows = times.map(jacobian);
+  const rows = times.map(jacobian) as number[][];
   if (rows.some((r) => !r)) return null;
-  const dot = (r, t) => r.reduce((v, w, j) => v + w * t[j], 0);
+  const dot = (r: number[], t: number[]) => r.reduce((v, w, j) => v + w * t[j], 0);
   const indices = [0, 1, 2, 3];
   const matrix = indices.map((i) => [
     ...indices.map((j) => rows.reduce((v, r) => v + r[i] * r[j], 0)),
@@ -327,7 +340,7 @@ function sensitivity(times, points, pixelStep) {
 // cubic. Four alternating increases/decreases would force three derivative
 // roots. Only count changes larger than the joint error of both endpoints.
 // This is a rejection test only. Failing to find a witness proves nothing.
-export function contradictsCubic(rows, start, end, tolerance) {
+export function contradictsCubic(rows: readonly Position[], start: number, end: number, tolerance: number) {
   if (end - start < 4) return false;
   let low = Infinity,
     high = -Infinity;

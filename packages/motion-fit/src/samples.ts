@@ -1,10 +1,23 @@
+import type { Insufficient, Sample } from './types.js';
 import { validSubjects } from './subject.js';
 import { validClock } from './readback.js';
 
 // Validation shared by all public scalar fitters. Direct API calls can
 // bypass readTrack, so invalid rows must fail without dropping observations.
-export const refuse = (reason) => ({ status: 'insufficient', reason });
-export function sampleRange(rows, minimum, pixelStep = 0) {
+export const refuse = (reason: string): Insufficient => ({ status: 'insufficient', reason });
+type SampleRange = {
+  status?: undefined;
+  first: Sample;
+  last: Sample;
+  duration: number;
+  span: number;
+  resolution: number;
+};
+export function sampleRange(
+  rows: readonly Sample[],
+  minimum: number,
+  pixelStep = 0,
+): Insufficient | SampleRange {
   if (!Array.isArray(rows) || rows.length < minimum || rows.length > 4096) return refuse('sample-count');
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -17,7 +30,7 @@ export function sampleRange(rows, minimum, pixelStep = 0) {
   if (!validSubjects(rows)) return refuse('invalid-subject');
   if (!validClock(rows)) return refuse('invalid-clock');
   const first = rows[0],
-    last = rows.at(-1);
+    last = rows.at(-1)!;
   const duration = last.ms - first.ms,
     span = last.px - first.px;
   if (!Number.isFinite(duration) || !Number.isFinite(span)) return refuse('invalid-range');

@@ -1,21 +1,96 @@
 // Optional measured time-response model. Every result remains diagnostic.
+import type {
+  ScrollBox,
+  ScrollDistanceFold,
+  ScrollInertiaModel,
+  ScrollInertiaTrial,
+  ScrollLayerRow,
+  TimedScrollRow,
+} from './types.js';
+
+type Box = [x: number, y: number, width: number, height: number];
+type BoxRow = TimedScrollRow & ScrollLayerRow;
+type Numbers = readonly number[];
+type Record_ = { ms: number; scrollPx: number; box?: number[] };
+type Leg = {
+  rows: (TimedScrollRow & { box: number[] })[];
+  distance: number;
+  trialIndex: number;
+  sign: number;
+  history: TimedScrollRow[] | undefined;
+};
+type Fitted = {
+  alpha: number;
+  lag: number;
+  cadenceMs: number;
+  knots: number[];
+  boxes: Box[];
+  supportPx: [number, number];
+};
+type Predictor = Pick<ScrollInertiaModel, 'alpha' | 'lag' | 'supportPx' | 'knots' | 'boxes'>;
+type UnsupportedRange = {
+  startFrame: number;
+  endFrame: number;
+  startMs: number;
+  endMs: number;
+  minStatePx: number;
+  maxStatePx: number;
+  maxSupportGapPx: number;
+};
+type Validation = {
+  observed: number;
+  planned: number;
+  passing: number;
+  maxErrorPx: number | null;
+  distanceGroups: number;
+  method: 'leave-one-distance-out';
+  independent: false;
+  folds: ScrollDistanceFold[];
+  status: 'sufficient' | 'insufficient';
+};
+type Trajectory = {
+  trialIndex: number;
+  direction: 'down' | 'up';
+  planned: number;
+  observed: number;
+  passing: number;
+  unmeasured: number;
+  outsideSupport: number;
+  maxErrorPx: number | null;
+  peakMiss: { frame: number; ms: number; statePx: number; errorPx: number } | null;
+  unsupportedRanges: UnsupportedRange[];
+};
 const AXES = 4;
 const LIMIT = 257;
 const HISTORY_LIMIT = 1025;
-function freeze(value) {
+function freeze<T>(value: T): T {
   if (value && typeof value === 'object') {
     for (const child of Object.values(value)) freeze(child);
     Object.freeze(value);
   }
   return value;
 }
-function records(rows, withBox, limit = LIMIT) {
+function records(
+  rows: readonly BoxRow[] | undefined,
+  withBox: true,
+  limit?: number,
+): { rows: (TimedScrollRow & { box: number[] })[]; cadence: number };
+function records(
+  rows: readonly TimedScrollRow[] | undefined,
+  withBox: false,
+  limit?: number,
+): { rows: TimedScrollRow[]; cadence: number };
+function records(
+  rows: readonly (TimedScrollRow & { box?: ScrollBox })[] | undefined,
+  withBox: boolean,
+  limit = LIMIT,
+) {
   if (!Array.isArray(rows) || rows.length < 2 || rows.length > limit)
     throw new RangeError('Invalid record count including the initial record');
   const out = Array.from(rows, (r) => {
     if (!r || !Number.isFinite(r.ms) || !Number.isFinite(r.scrollPx))
       throw new TypeError('Expected finite elapsed time and scroll coordinates');
-    const result = { ms: r.ms, scrollPx: r.scrollPx };
+    const result: Record_ = { ms: r.ms, scrollPx: r.scrollPx };
     if (withBox) {
       if (!Array.isArray(r.box) || r.box.length !== AXES || !Array.from(r.box).every(Number.isFinite))
         throw new TypeError('Expected four finite box coordinates');
@@ -30,7 +105,12 @@ function records(rows, withBox, limit = LIMIT) {
     throw new RangeError('Expected a constant positive sampling cadence');
   return { rows: out, cadence };
 }
-function latent(rows, alpha, lag, history = []) {
+function latent(
+  rows: readonly TimedScrollRow[],
+  alpha: number,
+  lag: number,
+  history: readonly TimedScrollRow[] = [],
+) {
   let state = rows[0].scrollPx;
   if (history.length) {
     state = history[0].scrollPx;
@@ -52,25 +132,29 @@ function latent(rows, alpha, lag, history = []) {
     return state;
   });
 }
-function cell(knots, state) {
-  if (state < knots[0] || state > knots.at(-1)) return null;
+function cell(knots: Numbers, state: number) {
+  if (state < knots[0] || state > knots.at(-1)!) return null;
   let right = knots.findIndex((p) => p >= state);
   right = Math.max(1, right);
   const weight = (state - knots[right - 1]) / (knots[right] - knots[right - 1]);
   return { left: right - 1, right, weight };
 }
-function predict(model, rows, history) {
+function predict(
+  model: Predictor,
+  rows: readonly TimedScrollRow[],
+  history: readonly TimedScrollRow[] | undefined,
+): (ScrollBox | null)[] {
   return latent(rows, model.alpha, model.lag, history).map((state) => {
     if (state < model.supportPx[0] || state > model.supportPx[1]) return null;
     const c = cell(model.knots, state);
     if (!c) return null;
     const b = model.boxes[c.left].map((v, j) => v * (1 - c.weight) + model.boxes[c.right][j] * c.weight);
-    return b.every(Number.isFinite) && b[2] >= 0 && b[3] >= 0 ? b : null;
+    return b.every(Number.isFinite) && b[2] >= 0 && b[3] >= 0 ? (b as Box) : null;
   });
 }
 // Linear interpolation and a second-difference penalty produce a symmetric
 // matrix with bandwidth two. Banded Cholesky keeps fitting linear in knots.
-function solve(diagonal, rhs) {
+function solve(diagonal: readonly Numbers[], rhs: readonly Numbers[]) {
   const n = diagonal.length;
   const l = Array.from({ length: n }, () => [0, 0, 0]);
   for (let i = 0; i < n; i++) {
@@ -97,7 +181,13 @@ function solve(diagonal, rhs) {
     }
   return result;
 }
-function fitBase(legs, alpha, lag, cadenceMs, overrideKnots) {
+function fitBase(
+  legs: readonly Leg[],
+  alpha: number,
+  lag: number,
+  cadenceMs: number,
+  overrideKnots?: number[],
+): Fitted {
   const offsets = legs.flatMap((leg) => leg.rows.map((r) => r.scrollPx));
   const min = Math.min(...offsets),
     max = Math.max(...offsets);
@@ -106,7 +196,7 @@ function fitBase(legs, alpha, lag, cadenceMs, overrideKnots) {
     overrideKnots || Array.from({ length: count }, (_, i) => min + ((max - min) * i) / (count - 1));
   const matrix = Array.from({ length: count }, () => [1e-10, 0, 0]);
   const rhs = Array.from({ length: count }, () => [0, 0, 0, 0]);
-  const support = [];
+  const support: number[] = [];
   for (const leg of legs) {
     const states = latent(leg.rows, alpha, lag, leg.history);
     support.push(...states);
@@ -139,11 +229,11 @@ function fitBase(legs, alpha, lag, cadenceMs, overrideKnots) {
     lag,
     cadenceMs,
     knots,
-    boxes: solve(matrix, rhs),
+    boxes: solve(matrix, rhs) as Box[],
     supportPx: [Math.min(...support), Math.max(...support)],
   };
 }
-function fit(legs, alpha, lag, cadenceMs) {
+function fit(legs: readonly Leg[], alpha: number, lag: number, cadenceMs: number): Fitted {
   if (!legs.some((leg) => leg.history?.length)) return fitBase(legs, alpha, lag, cadenceMs);
   const offsets = legs.flatMap((leg) => leg.rows.map((r) => r.scrollPx));
   const min = Math.min(...offsets),
@@ -152,13 +242,13 @@ function fit(legs, alpha, lag, cadenceMs) {
   for (;;) {
     const model = fitBase(legs, alpha, lag, cadenceMs, knots);
     if (knots.length === 73) return model;
-    const options = [];
+    const options: { state: number; error: number }[] = [];
     for (const leg of legs) {
       const states = latent(leg.rows, alpha, lag, leg.history);
       const boxes = predict(model, leg.rows, leg.history);
       for (let i = 0; i < states.length; i++) {
         if (!boxes[i] || knots.some((k) => Math.abs(k - states[i]) < 1e-5)) continue;
-        options.push({ state: states[i], error: error(boxes[i], leg.rows[i].box) });
+        options.push({ state: states[i], error: error(boxes[i]!, leg.rows[i].box) });
       }
     }
     options.sort((a, b) => b.error - a.error);
@@ -173,7 +263,7 @@ function fit(legs, alpha, lag, cadenceMs) {
     knots.sort((a, b) => a - b);
   }
 }
-function direction(rows) {
+function direction(rows: readonly TimedScrollRow[]) {
   let sign = 0;
   for (let i = 1; i < rows.length; i++) {
     const current = Math.sign(rows[i].scrollPx - rows[i - 1].scrollPx);
@@ -184,19 +274,19 @@ function direction(rows) {
   if (!sign) throw new RangeError('Scroll direction is indeterminate');
   return sign;
 }
-function checkedHistory(value, cadence, start) {
+function checkedHistory(value: readonly TimedScrollRow[] | undefined, cadence: number, start: number) {
   const history = records(value, false, HISTORY_LIMIT);
-  if (Math.abs(history.cadence - cadence) > 1e-7 || history.rows.at(-1).scrollPx !== start)
+  if (Math.abs(history.cadence - cadence) > 1e-7 || history.rows.at(-1)!.scrollPx !== start)
     throw new RangeError('History cadence or return origin differs');
   if (direction(history.rows) !== 1) throw new RangeError('Expected a preceding downward history');
   return history.rows;
 }
-function error(a, b) {
+function error(a: Numbers, b: Numbers) {
   return Math.max(...a.map((v, i) => Math.abs(v - b[i])));
 }
-function trajectoryDiagnostics(model, leg, boxes) {
+function trajectoryDiagnostics(model: Fitted, leg: Leg, boxes: readonly (ScrollBox | null)[]) {
   const states = latent(leg.rows, model.alpha, model.lag, leg.history);
-  const result = {
+  const result: Trajectory = {
     trialIndex: leg.trialIndex,
     direction: leg.sign > 0 ? 'down' : 'up',
     planned: boxes.length,
@@ -246,12 +336,12 @@ function trajectoryDiagnostics(model, leg, boxes) {
   });
   return result;
 }
-function evaluate(model, legs, details = false) {
+function evaluate(model: Fitted, legs: readonly Leg[], details = false) {
   let observed = 0,
     planned = 0,
     passing = 0,
     maxErrorPx = 0;
-  const trajectories = [];
+  const trajectories: Trajectory[] = [];
   for (const leg of legs) {
     const boxes = predict(model, leg.rows, leg.history);
     planned += boxes.length;
@@ -273,12 +363,12 @@ function evaluate(model, legs, details = false) {
     ...(details ? { trajectories } : {}),
   };
 }
-export function fitScrollInertia(trials) {
+export function fitScrollInertia(trials: readonly ScrollInertiaTrial[]): ScrollInertiaModel {
   if (!Array.isArray(trials) || trials.length < 3 || trials.length > 16)
     throw new RangeError('Expected 3 to 16 independently measured trials');
-  let cadence;
-  let withHistory;
-  const legs = [];
+  let cadence!: number;
+  let withHistory!: boolean;
+  const legs: Leg[] = [];
   for (const [trialIndex, trial] of trials.entries()) {
     const down = records(trial?.down, true),
       up = records(trial?.up, true);
@@ -301,13 +391,12 @@ export function fitScrollInertia(trials) {
     )
       throw new RangeError('History does not preserve the preceding measured down leg');
     const distance = up.rows[0].scrollPx - down.rows[0].scrollPx;
-    if (!Number.isFinite(distance) || distance <= 0.5)
-      throw new RangeError('Insufficient scroll excursion');
+    if (!Number.isFinite(distance) || distance <= 0.5) throw new RangeError('Insufficient scroll excursion');
     for (const [leg, sign] of [
       [down, 1],
       [up, -1],
-    ]) {
-      if (Math.abs(leg.rows.at(-1).scrollPx - leg.rows[0].scrollPx) <= 0.5)
+    ] as const) {
+      if (Math.abs(leg.rows.at(-1)!.scrollPx - leg.rows[0].scrollPx) <= 0.5)
         throw new RangeError('Insufficient measured scroll motion');
       if (leg.rows.some((r, i) => i && sign * (r.scrollPx - leg.rows[i - 1].scrollPx) < 0))
         throw new RangeError('Expected a monotone scroll leg');
@@ -330,13 +419,11 @@ export function fitScrollInertia(trials) {
       upper = Math.max(...s);
     // Selection uses complete trajectories inside independently measured
     // training bounds. Unsupported extreme-distance folds remain in validation.
-    const selected = test.filter((leg) =>
-      leg.rows.every((r) => r.scrollPx >= lower && r.scrollPx <= upper),
-    );
+    const selected = test.filter((leg) => leg.rows.every((r) => r.scrollPx >= lower && r.scrollPx <= upper));
     return { train, test, selected };
   });
-  let best;
-  function candidate(exponent, lag) {
+  let best!: { loss: number; exponent: number; lag: number; alpha: number };
+  function candidate(exponent: number, lag: number) {
     const alpha = 1 - Math.exp(-1 / 2 ** exponent);
     let loss = 0,
       observed = 0;
@@ -360,16 +447,17 @@ export function fitScrollInertia(trials) {
         if (e >= 0 && e <= 10) candidate(e, lag);
       }
   }
+  // status is assigned after every fold has been scored.
   const validation = {
     observed: 0,
     planned: 0,
     passing: 0,
-    maxErrorPx: 0,
+    maxErrorPx: 0 as number | null,
     distanceGroups: groups.length,
     method: 'leave-one-distance-out',
     independent: false,
-    folds: [],
-  };
+    folds: [] as ScrollDistanceFold[],
+  } as Validation;
   for (const fold of folds) {
     const model = fit(fold.train, best.alpha, best.lag, cadence);
     const c = evaluate(model, fold.test, true);
@@ -380,10 +468,10 @@ export function fitScrollInertia(trials) {
       trainingDistancesPx: [...new Set(fold.train.map((leg) => leg.distance))],
       supportPx: [...model.supportPx],
       usedForModelSelection: fold.selected.length > 0,
-      trajectories: c.trajectories,
+      trajectories: c.trajectories!,
     });
-    for (const field of ['observed', 'planned', 'passing']) validation[field] += c[field];
-    validation.maxErrorPx = Math.max(validation.maxErrorPx, c.maxErrorPx ?? 0);
+    for (const field of ['observed', 'planned', 'passing'] as const) validation[field] += c[field];
+    validation.maxErrorPx = Math.max(validation.maxErrorPx!, c.maxErrorPx ?? 0);
   }
   if (!validation.observed) validation.maxErrorPx = null;
   validation.status =
@@ -400,7 +488,15 @@ export function fitScrollInertia(trials) {
     calibration: { trials: trials.length, distanceGroups: groups.length, withHistory },
   });
 }
-export function projectScrollInertia(model, rows, options = {}) {
+export function projectScrollInertia(
+  model: ScrollInertiaModel,
+  rows: readonly TimedScrollRow[],
+  options: { history?: readonly TimedScrollRow[] } = {},
+): {
+  readonly diagnosticOnly: true;
+  readonly acceptanceEligible: false;
+  readonly boxes: readonly (ScrollBox | null)[];
+} {
   if (
     !model ||
     model.schemaVersion !== 1 ||
@@ -446,7 +542,7 @@ export function projectScrollInertia(model, rows, options = {}) {
     throw new TypeError('Invalid inertia support');
   const v = model.validation,
     c = model.calibration;
-  const integer = (x, min, max) => Number.isInteger(x) && x >= min && x <= max;
+  const integer = (x: number, min: number, max: number) => Number.isInteger(x) && x >= min && x <= max;
   if (
     !c ||
     typeof c.withHistory !== 'boolean' ||
@@ -464,8 +560,8 @@ export function projectScrollInertia(model, rows, options = {}) {
     v.observed === 0
       ? v.maxErrorPx === null
       : Number.isFinite(v.maxErrorPx) &&
-        v.maxErrorPx >= 0 &&
-        v.maxErrorPx <= 0.5 === (v.passing === v.observed);
+        v.maxErrorPx! >= 0 &&
+        v.maxErrorPx! <= 0.5 === (v.passing === v.observed);
   if (v.status !== expectedStatus || !consistentError)
     throw new TypeError('Invalid inertia validation evidence');
   const input = records(rows, false);
@@ -473,7 +569,7 @@ export function projectScrollInertia(model, rows, options = {}) {
     throw new RangeError('Prediction cadence differs from calibration');
   if (!options || typeof options !== 'object' || Array.isArray(options))
     throw new TypeError('Invalid projection options');
-  let history;
+  let history: TimedScrollRow[] | undefined;
   if (model.calibration.withHistory) {
     const sign = direction(input.rows);
     if (sign < 0) history = checkedHistory(options.history, model.cadenceMs, input.rows[0].scrollPx);

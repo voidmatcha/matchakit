@@ -1,6 +1,6 @@
 {
   "name": "matchakit-local",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "workspaces": [
     "packages/*"
@@ -17,7 +17,7 @@
   "scripts": {
     "build": "node build.cjs",
     "test": "npm run build && node test/imports.mjs && node test/check.mjs && npm run typecheck && npm run test:unit && npm run test:examples",
-    "typecheck": "tsc --strict --noEmit --target es2022 --module NodeNext test/check.mts test/check.cts && tsc --strict --noEmit --target es2022 --module Node16 test/check.mts test/check.cts && tsc --strict --noEmit --target es2022 --module preserve --moduleResolution bundler test/check.mts",
+    "typecheck": "tsc -p . && tsc --ignoreConfig --strict --noEmit --target es2022 --module NodeNext test/check.mts test/check.cts && tsc --ignoreConfig --strict --noEmit --target es2022 --module Node16 test/check.mts test/check.cts && tsc --ignoreConfig --strict --noEmit --target es2022 --module preserve --moduleResolution bundler test/check.mts",
     "test:unit": "node --test --test-concurrency=2 test/unit/*.test.mjs",
     "test:examples": "node --test examples/e2e-skills/after-failure.test.mjs && vitest run examples/vitest/motion.test.js",
     "pack:verify": "node scripts/pack.mjs && node scripts/consumer.mjs node && node scripts/consumer.mjs types && node scripts/consumer.mjs bundles",

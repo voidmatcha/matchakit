@@ -1,6 +1,6 @@
 // A fractional cadence can round adjacent timestamps in opposite directions.
 // Accept this only if the entire clock exactly matches one regular construction.
-function regularFrames(samples, period, key) {
+function regularFrames<K extends string>(samples: readonly Record<K, number>[], period: number, key: K) {
   if (Number.isInteger(period)) return false;
   const origin = samples[0][key];
   if (samples.every((row, i) => row[key] === origin + i * period)) return true;
@@ -16,7 +16,7 @@ function regularFrames(samples, period, key) {
 // MotionGap.decode. readTrack and the option checks exclude negative and
 // nonfinite inputs. Both signs of zero give zero ticks. The scale is 2^-1074.
 const bits = new DataView(new ArrayBuffer(8));
-export function ticks(ms) {
+export function ticks(ms: number): bigint {
   bits.setFloat64(0, ms);
   const encoded = bits.getBigUint64(0);
   const exponent = (encoded >> 52n) & 2047n;
@@ -26,13 +26,17 @@ export function ticks(ms) {
 
 // Signed times are valid for a pre-input observation or an exit window.
 // Never subtract an input offset before testing a raw clock for gaps.
-const signed = (ms) => (ms < 0 ? -ticks(-ms) : ticks(ms));
+const signed = (ms: number) => (ms < 0 ? -ticks(-ms) : ticks(ms));
 
 // MotionGap.acceptsFrom. Only a complete, exact fractional cadence may
 // account for a bounded rounding excess. A missing frame invalidates it.
-export function frameGap(samples, limit, key = 'ms') {
-  let regular, budget;
-  return (i) => {
+export function frameGap<K extends string = 'ms'>(
+  samples: readonly Record<K, number>[],
+  limit: number,
+  key: K = 'ms' as K,
+) {
+  let regular: boolean | undefined, budget: bigint | undefined;
+  return (i: number) => {
     const a = samples[i - 1][key],
       b = samples[i][key];
     // A strictly smaller rounded difference cannot conceal a true excess.

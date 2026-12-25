@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareTimedMotion, inspectExit } from '../../packages/motion-fit/src/timing.js';
+import { compareTimedMotion, inspectExit } from '../../packages/motion-fit/dist/module/timing.js';
 
 const plan = {
   clock: 'input',

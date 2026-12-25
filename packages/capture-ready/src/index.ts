@@ -1,16 +1,20 @@
+import type { CaptureDiagnostic, CaptureObservation, CapturePage } from './types.js';
+
+export type * from './types.js';
+
 // This function runs in the inspected page. Keep it self-contained.
-function sample(selector) {
+function sample(selector: string): CaptureObservation {
   return (() => {
     const sampledAtMs = performance.now();
-    const blockers = new Set(),
-      unknowns = new Set();
-    const result = (metrics = null) => ({
+    const blockers = new Set<string>(),
+      unknowns = new Set<string>();
+    const result = (metrics: CaptureObservation['metrics'] = null): CaptureObservation => ({
       sampledAtMs,
       status: blockers.size ? 'blocked' : unknowns.size ? 'inconclusive' : 'clear',
       reasons: [...blockers, ...unknowns],
       metrics,
     });
-    let matches;
+    let matches: NodeListOf<Element>;
     try {
       matches = document.querySelectorAll(selector);
     } catch {
@@ -34,7 +38,7 @@ function sample(selector) {
 
     // A nonempty DOMRect can still be completely behind a scrollport edge.
     // Intersect rectangular clips in viewport coordinates, one axis at a time.
-    const clipped = (element, rect = element.getBoundingClientRect()) => {
+    const clipped = (element: Element, rect = element.getBoundingClientRect()) => {
       if (!rect.width || !rect.height) return false;
       // When the target is already outside the viewport, test its ancestor
       // clips independently so one cause neither implies nor hides the other.
@@ -45,8 +49,8 @@ function sample(selector) {
         right = Math.min(innerWidth, right);
         bottom = Math.min(innerHeight, bottom);
       }
-      let skipUntil = null;
-      const clip = (node, css) => {
+      let skipUntil: Element | null = null;
+      const clip = (node: HTMLElement, css: CSSStyleDeclaration) => {
         if (css.display === 'contents' || css.display === 'inline') return;
         if (css.overflowX === 'visible' && css.overflowY === 'visible') return;
         if (node === document.documentElement || node === document.body) return;
@@ -69,7 +73,7 @@ function sample(selector) {
         }
       };
       let depth = 0;
-      for (let node = element; node; node = node.parentElement) {
+      for (let node: Element | null = element; node; node = node.parentElement) {
         if (++depth > 128) {
           unknowns.add('ancestor-limit');
           return false;
@@ -78,17 +82,18 @@ function sample(selector) {
         if (node === skipUntil) skipUntil = null;
         if (skipUntil) continue;
         const css = getComputedStyle(node);
-        if (node !== element) clip(node, css);
+        if (node !== element) clip(node as HTMLElement, css);
         if (right <= left || bottom <= top) return true;
         if (css.position === 'absolute' || css.position === 'fixed')
-          skipUntil = node.offsetParent || document.documentElement;
+          skipUntil = (node as HTMLElement).offsetParent || document.documentElement;
       }
       return false;
     };
     if (clipped(el, rect)) blockers.add('clipped-target');
-    const animations = new Set();
+    type PageAnimation = Animation & { readonly effect: KeyframeEffect | null };
+    const animations = new Set<PageAnimation>();
     let depth = 0;
-    for (let node = el; node; node = node.parentElement) {
+    for (let node: Element | null = el; node; node = node.parentElement) {
       if (++depth > 128) {
         unknowns.add('ancestor-limit');
         break;
@@ -104,10 +109,10 @@ function sample(selector) {
             unknowns.add('animation-limit');
             break;
           }
-          animations.add(animation);
+          animations.add(animation as PageAnimation);
         }
     }
-    const hidden = (node) =>
+    const hidden = (node: Element) =>
       typeof node.checkVisibility === 'function' &&
       !node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
     let activeAnimations = 0,
@@ -121,13 +126,13 @@ function sample(selector) {
       if (target && target !== el && el.contains(target) && clipped(target)) {
         // An offscreen slide can be at the first frame of its entrance.
         // Only discard effects whose keyframes cannot move it into view.
-        const frames = a.effect.getKeyframes?.();
-        const paintOnly = (key) =>
+        const frames = a.effect!.getKeyframes?.();
+        const paintOnly = (key: string) =>
           /^(?:offset|computedOffset|easing|composite|opacity|color|backgroundColor|fill|stroke)$/.test(key);
         if (frames?.length && frames.every((f) => Object.keys(f).every(paintOnly))) continue;
       }
       if (target && target !== el && el.contains(target) && hidden(target)) {
-        const frames = a.effect.getKeyframes?.();
+        const frames = a.effect!.getKeyframes?.();
         if (
           getComputedStyle(target).visibility !== 'visible' &&
           frames &&
@@ -144,7 +149,7 @@ function sample(selector) {
 
     // SMIL is absent from getAnimations() in Chromium. Its source element has
     // no rendered box, so visibility must be checked on its animated subject.
-    const inspectSvgAnimation = (node) => {
+    const inspectSvgAnimation = (node: Element) => {
       if (
         node.namespaceURI !== 'http://www.w3.org/2000/svg' ||
         !['animate', 'animateMotion', 'animateTransform', 'set'].includes(node.localName)
@@ -161,17 +166,17 @@ function sample(selector) {
         return;
       }
       if (subject !== el && !el.contains(subject) && !subject.contains(el)) return;
-      const revealing = ['opacity', 'visibility', 'display'].includes(node.getAttribute('attributeName'));
+      const revealing = ['opacity', 'visibility', 'display'].includes(node.getAttribute('attributeName')!);
       if (!revealing && hidden(subject)) return;
       const attribute = node.getAttribute('attributeName');
-      if (clipped(subject) && ['opacity', 'fill', 'stroke', 'color'].includes(attribute)) return;
+      if (clipped(subject) && ['opacity', 'fill', 'stroke', 'color'].includes(attribute!)) return;
       unknowns.add('svg-animation');
     };
     const containingSvg = el.closest('svg');
     if (containingSvg && containingSvg !== el) {
       const svgWalker = document.createTreeWalker(containingSvg, NodeFilter.SHOW_ELEMENT);
       let visited = 0;
-      for (let node = containingSvg; node; node = svgWalker.nextNode()) {
+      for (let node: Element | null = containingSvg; node; node = svgWalker.nextNode() as Element | null) {
         if (visited++ === 512) {
           unknowns.add('svg-animation-limit');
           break;
@@ -182,10 +187,10 @@ function sample(selector) {
     // CSS exposes the image source but no completion/error bit for a painted
     // image. Resource timing is neither a decode result nor reliable for data
     // URLs and cross-origin images. Preserve that uncertainty without loading.
-    const hasUnverifiedImage = (value) => {
+    const hasUnverifiedImage = (value: string) => {
       if (!value || value === 'none') return false;
       if (value.length > 65536) return true;
-      const layers = [];
+      const layers: string[] = [];
       let depth = 0,
         quote = '',
         start = 0;
@@ -216,7 +221,7 @@ function sample(selector) {
         (layer) => layer !== 'none' && !/^(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.test(layer),
       );
     };
-    const inspectCssImages = (node) => {
+    const inspectCssImages = (node: Element) => {
       for (const pseudo of [null, '::before', '::after']) {
         const css = getComputedStyle(node, pseudo);
         if (
@@ -242,7 +247,7 @@ function sample(selector) {
       pendingImages = 0,
       failedImages = 0;
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
-    for (let node = el; node; node = walker.nextNode()) {
+    for (let node: Element | null = el; node; node = walker.nextNode() as Element | null) {
       if (nodes === 512) {
         unknowns.add('subtree-limit');
         break;
@@ -278,14 +283,15 @@ function sample(selector) {
 
 // A page adapter can discard fields or return unrelated data. Only expose
 // the diagnostic fields and never interpret a partial response as clear.
-function observationFrom(data) {
-  const { sampledAtMs, status, reasons, metrics } = data ?? {};
-  if (!Number.isFinite(sampledAtMs) || sampledAtMs < 0) return null;
+function observationFrom(data: unknown): CaptureObservation | null {
+  const { sampledAtMs, status, reasons, metrics } = (data ?? {}) as CaptureObservation;
+  if (!Number.isFinite(sampledAtMs) || sampledAtMs! < 0) return null;
   if (!['blocked', 'clear', 'inconclusive'].includes(status)) return null;
   if (!Array.isArray(reasons) || !reasons.every((r) => typeof r === 'string' && r.length)) return null;
   if ((status === 'clear') !== (reasons.length === 0)) return null;
   if (metrics === null && status === 'inconclusive') return { sampledAtMs, status, reasons, metrics };
-  const { nodes, activeAnimations, infiniteAnimations, pendingImages, failedImages } = metrics ?? {};
+  const { nodes, activeAnimations, infiniteAnimations, pendingImages, failedImages } = (metrics ??
+    {}) as NonNullable<CaptureObservation['metrics']>;
   const counts = { nodes, activeAnimations, infiniteAnimations, pendingImages, failedImages };
   if (!Object.values(counts).every((n) => Number.isSafeInteger(n) && n >= 0)) return null;
   if (!nodes || infiniteAnimations > activeAnimations || pendingImages + failedImages > nodes) return null;
@@ -294,23 +300,35 @@ function observationFrom(data) {
 }
 
 /** Observe once. A diagnostic cannot grant visual or motion acceptance. */
-export async function inspectCapture(page, { selector, timeoutMs = 1000 } = {}) {
+export async function inspectCapture(
+  page: CapturePage,
+  options: { selector: string; timeoutMs?: number },
+): Promise<CaptureDiagnostic>;
+// The default only lets a call without options reach the selector error.
+export async function inspectCapture(
+  page: CapturePage,
+  { selector, timeoutMs = 1000 }: { selector?: string; timeoutMs?: number } = {},
+): Promise<CaptureDiagnostic> {
   if (typeof page?.evaluate !== 'function') throw new TypeError('Expected a page with evaluate()');
   if (typeof selector !== 'string' || !selector.trim() || selector.length > 4096)
     throw new TypeError('Expected a CSS selector of 1 to 4096 characters');
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000)
     throw new RangeError('timeoutMs must be an integer between 1 and 30000');
-  const flags = { schemaVersion: 1, diagnosticOnly: true, acceptanceEligible: false };
-  const unavailable = (reason) => ({
+  const flags: { schemaVersion: 1; diagnosticOnly: true; acceptanceEligible: false } = {
+    schemaVersion: 1,
+    diagnosticOnly: true,
+    acceptanceEligible: false,
+  };
+  const unavailable = (reason: string): CaptureDiagnostic => ({
     ...flags,
     sampledAtMs: null,
     status: 'inconclusive',
     reasons: [reason],
     metrics: null,
   });
-  let timer;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const timeout = new Promise((resolve) => {
+    const timeout = new Promise<CaptureDiagnostic>((resolve) => {
       timer = setTimeout(() => resolve(unavailable('evaluation-timeout')), timeoutMs);
     });
     const observation = Promise.resolve(page.evaluate(sample, selector)).then((data) => {
@@ -326,12 +344,38 @@ export async function inspectCapture(page, { selector, timeoutMs = 1000 } = {}) 
 }
 
 /** Bound a screenshot by the two observations on its original monotonic clock. */
-export function inspectCaptureTiming({ requestedMs, beforeMs, afterMs, earlyMs, lateMs }) {
-  const valid = (n) => Number.isFinite(n) && n >= 0;
+/** All observations must use one clock and one time origin, in milliseconds. */
+export function inspectCaptureTiming({
+  requestedMs,
+  beforeMs,
+  afterMs,
+  earlyMs,
+  lateMs,
+}: {
+  requestedMs: number | null;
+  beforeMs: number | null;
+  afterMs: number | null;
+  earlyMs: number;
+  lateMs: number;
+}): {
+  schemaVersion: 1;
+  diagnosticOnly: true;
+  acceptanceEligible: false;
+  status: 'within-window' | 'outside-window' | 'inconclusive';
+  reasons: ('early-start' | 'late-start' | 'late-finish' | 'invalid-clock')[];
+  startOffsetMs: number | null;
+  finishOffsetMs: number | null;
+  durationMs: number | null;
+} {
+  const valid = (n: number | null) => Number.isFinite(n) && n! >= 0;
   if (!valid(earlyMs) || !valid(lateMs))
     throw new RangeError('Expected finite nonnegative timing tolerances');
-  const flags = { schemaVersion: 1, diagnosticOnly: true, acceptanceEligible: false };
-  if (![requestedMs, beforeMs, afterMs].every(valid) || beforeMs > afterMs) {
+  const flags: { schemaVersion: 1; diagnosticOnly: true; acceptanceEligible: false } = {
+    schemaVersion: 1,
+    diagnosticOnly: true,
+    acceptanceEligible: false,
+  };
+  if (![requestedMs, beforeMs, afterMs].every(valid) || beforeMs! > afterMs!) {
     return {
       ...flags,
       status: 'inconclusive',
@@ -341,16 +385,16 @@ export function inspectCaptureTiming({ requestedMs, beforeMs, afterMs, earlyMs, 
       durationMs: null,
     };
   }
-  const reasons = [];
-  if (beforeMs < requestedMs - earlyMs) reasons.push('early-start');
-  if (beforeMs > requestedMs + lateMs) reasons.push('late-start');
-  else if (afterMs > requestedMs + lateMs) reasons.push('late-finish');
+  const reasons: ('early-start' | 'late-start' | 'late-finish')[] = [];
+  if (beforeMs! < requestedMs! - earlyMs) reasons.push('early-start');
+  if (beforeMs! > requestedMs! + lateMs) reasons.push('late-start');
+  else if (afterMs! > requestedMs! + lateMs) reasons.push('late-finish');
   return {
     ...flags,
     status: reasons.length ? 'outside-window' : 'within-window',
     reasons,
-    startOffsetMs: beforeMs - requestedMs,
-    finishOffsetMs: afterMs - requestedMs,
-    durationMs: afterMs - beforeMs,
+    startOffsetMs: beforeMs! - requestedMs!,
+    finishOffsetMs: afterMs! - requestedMs!,
+    durationMs: afterMs! - beforeMs!,
   };
 }

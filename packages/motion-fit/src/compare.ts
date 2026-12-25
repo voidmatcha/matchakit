@@ -1,15 +1,27 @@
+import type { Comparison } from './types.js';
 import { recordedClock } from './readback.js';
 import { readTrack } from './track.js';
 
+export type { Comparison } from './types.js';
+
 // Trace comparisons require a common clock. Neither trajectory is re-timed,
 // normalized, interpolated, or matched against its closest passing frame.
-export function compareMotion(reference, candidate, { axis } = {}) {
+export function compareMotion(
+  reference: unknown,
+  candidate: unknown,
+  { axis }: { axis?: 'x' | 'y' } = {},
+): Comparison {
   const a = readTrack(reference, { axis }).samples,
     b = readTrack(candidate, { axis }).samples;
-  if (!axis && reference.axis && candidate.axis && reference.axis !== candidate.axis)
+  if (
+    !axis &&
+    (reference as { axis?: unknown }).axis &&
+    (candidate as { axis?: unknown }).axis &&
+    (reference as { axis?: unknown }).axis !== (candidate as { axis?: unknown }).axis
+  )
     throw new RangeError('Different observed axes');
   if (a.length !== b.length) throw new RangeError('Different sample counts');
-  const skewMs = [];
+  const skewMs: number[] = [];
   let peak = -1,
     minimum = Infinity,
     index = 0,
@@ -29,7 +41,8 @@ export function compareMotion(reference, candidate, { axis } = {}) {
   }
   // A shared request does not imply equal native clocks. Keep the
   // position comparison on the requested times, even for missing reads.
-  const left = recordedClock(a), right = recordedClock(b);
+  const left = recordedClock(a),
+    right = recordedClock(b);
   return {
     ...(left || right ? { acquisition: { reference: left ?? null, candidate: right ?? null, skewMs } } : {}),
     diagnosticOnly: true,
@@ -42,6 +55,6 @@ export function compareMotion(reference, candidate, { axis } = {}) {
     worstMs: a[index].ms,
     atWorst: { referencePx: a[index].px, candidatePx: b[index].px },
     startErrorPx: Math.abs(a[0].px - b[0].px),
-    endErrorPx: Math.abs(a.at(-1).px - b.at(-1).px),
+    endErrorPx: Math.abs(a.at(-1)!.px - b.at(-1)!.px),
   };
 }

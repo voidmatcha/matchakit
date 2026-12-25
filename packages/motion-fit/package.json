@@ -1,6 +1,6 @@
 {
   "name": "@matchakit/motion-fit",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "type": "module",
   "description": "Fit CSS easing to a measured displacement and report ambiguity in pixels.",
   "license": "Apache-2.0",
@@ -16,18 +16,21 @@
   "engines": {
     "node": ">=20"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./dist/cjs/index.cjs",
-  "module": "./src/index.js",
+  "module": "./dist/module/index.js",
   "types": "./dist/types/index.d.ts",
   "exports": {
     ".": {
       "browser": {
         "types": "./dist/types/index.d.ts",
-        "default": "./src/index.js"
+        "default": "./dist/module/index.js"
       },
       "module": {
         "types": "./dist/types/index.d.ts",
-        "default": "./src/index.js"
+        "default": "./dist/module/index.js"
       },
       "import": {
         "types": "./dist/types/index.d.ts",
@@ -37,16 +40,16 @@
         "types": "./dist/cjs/index.d.cts",
         "default": "./dist/cjs/index.cjs"
       },
-      "default": "./src/index.js"
+      "default": "./dist/module/index.js"
     },
     "./compare": {
       "browser": {
         "types": "./dist/types/compare.d.ts",
-        "default": "./src/compare.js"
+        "default": "./dist/module/compare.js"
       },
       "module": {
         "types": "./dist/types/compare.d.ts",
-        "default": "./src/compare.js"
+        "default": "./dist/module/compare.js"
       },
       "import": {
         "types": "./dist/types/compare.d.ts",
@@ -56,16 +59,16 @@
         "types": "./dist/cjs/compare.d.cts",
         "default": "./dist/cjs/compare.cjs"
       },
-      "default": "./src/compare.js"
+      "default": "./dist/module/compare.js"
     },
     "./assert": {
       "browser": {
         "types": "./dist/types/assert.d.ts",
-        "default": "./src/assert.js"
+        "default": "./dist/module/assert.js"
       },
       "module": {
         "types": "./dist/types/assert.d.ts",
-        "default": "./src/assert.js"
+        "default": "./dist/module/assert.js"
       },
       "import": {
         "types": "./dist/types/assert.d.ts",
@@ -75,35 +78,35 @@
         "types": "./dist/cjs/assert.d.cts",
         "default": "./dist/cjs/assert.cjs"
       },
-      "default": "./src/assert.js"
+      "default": "./dist/module/assert.js"
     },
     "./probe": {
       "browser": {
-        "types": "./dist/types/probe.d.ts",
-        "default": "./src/public-probe.js"
+        "types": "./dist/types/public-probe.d.ts",
+        "default": "./dist/module/public-probe.js"
       },
       "module": {
-        "types": "./dist/types/probe.d.ts",
-        "default": "./src/public-probe.js"
+        "types": "./dist/types/public-probe.d.ts",
+        "default": "./dist/module/public-probe.js"
       },
       "import": {
-        "types": "./dist/types/probe.d.ts",
+        "types": "./dist/types/public-probe.d.ts",
         "default": "./dist/esm/probe.js"
       },
       "require": {
-        "types": "./dist/cjs/probe.d.cts",
+        "types": "./dist/cjs/public-probe.d.cts",
         "default": "./dist/cjs/probe.cjs"
       },
-      "default": "./src/public-probe.js"
+      "default": "./dist/module/public-probe.js"
     },
     "./timing": {
       "browser": {
         "types": "./dist/types/timing.d.ts",
-        "default": "./src/timing.js"
+        "default": "./dist/module/timing.js"
       },
       "module": {
         "types": "./dist/types/timing.d.ts",
-        "default": "./src/timing.js"
+        "default": "./dist/module/timing.js"
       },
       "import": {
         "types": "./dist/types/timing.d.ts",
@@ -113,12 +116,11 @@
         "types": "./dist/cjs/timing.d.cts",
         "default": "./dist/cjs/timing.cjs"
       },
-      "default": "./src/timing.js"
+      "default": "./dist/module/timing.js"
     }
   },
   "files": [
     "dist",
-    "src/*.js",
     "LICENSE.txt",
     "CHANGELOG.md",
     "docs/advanced-recipes.md"
@@ -130,7 +132,11 @@
     "testing",
     "easing",
     "motion",
-    "regression"
+    "regression",
+    "cubic-bezier",
+    "spring",
+    "animation-testing",
+    "typescript"
   ],
   "scripts": {
     "prepack": "node ../../build.cjs motion-fit"
@@ -144,7 +150,7 @@
         "dist/types/assert.d.ts"
       ],
       "probe": [
-        "dist/types/probe.d.ts"
+        "dist/types/public-probe.d.ts"
       ],
       "timing": [
         "dist/types/timing.d.ts"

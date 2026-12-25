@@ -1,6 +1,25 @@
+import type {
+  ScrollBox,
+  ScrollLayer,
+  ScrollLayerCurve,
+  ScrollLayerRow,
+  ScrollLayerValidation,
+  ScrollLegModel,
+} from './types.js';
+
+type Direction = 'down' | 'up';
+type Box = [x: number, y: number, width: number, height: number];
+type Row = { scrollPx: number; box: Box };
+type Visit = { down: Row[]; up: Row[] };
+type Knot = Row & { spreadPx: number };
+type CurveModel = Extract<ScrollLayer, { readonly kind: 'curves' }>;
+type Validation = NonNullable<ScrollLayer['validation']>;
+type DirectionValidation = ScrollLayerValidation & { readonly layoutErrorPx: number | null };
+type CheckedCurves = CurveModel & { readonly validation: Validation };
+
 const precisionPx = 1 / 64;
 
-function freeze(value) {
+function freeze<T>(value: T): T {
   if (value && typeof value === 'object') {
     for (const child of Object.values(value)) freeze(child);
     Object.freeze(value);
@@ -8,14 +27,14 @@ function freeze(value) {
   return value;
 }
 
-function box(value) {
+function box(value: readonly number[]): Box {
   if (!Array.isArray(value) || value.length !== 4 || !Array.from(value).every(Number.isFinite))
     throw new TypeError('Expected four finite box coordinates');
   if (value[2] < 0 || value[3] < 0) throw new RangeError('Negative box dimensions');
-  return [...value];
+  return [...value] as Box;
 }
 
-function read(rows) {
+function read(rows: readonly ScrollLayerRow[]): Row[] {
   if (!Array.isArray(rows) || rows.length < 2 || rows.length > 257)
     throw new RangeError('Expected 2 to 257 calibration records including the initial record');
   const copy = Array.from(rows, (r) => {
@@ -28,19 +47,19 @@ function read(rows) {
   return copy;
 }
 
-function transformed(rows, lag, basis) {
+function transformed(rows: readonly Row[], lag: number, basis: number): Row[] {
   return rows.map((r, i) => {
-    const value = [...r.box];
+    const value: Box = [...r.box];
     value[1] += basis * r.scrollPx;
     return { scrollPx: rows[Math.max(0, i - lag)].scrollPx, box: box(value) };
   });
 }
 
-function knots(rows) {
-  const groups = new Map();
+function knots(rows: readonly Row[]): Knot[] {
+  const groups = new Map<number, Box[]>();
   for (const r of rows) {
     if (!groups.has(r.scrollPx)) groups.set(r.scrollPx, []);
-    groups.get(r.scrollPx).push(r.box);
+    groups.get(r.scrollPx)!.push(r.box);
   }
   return [...groups]
     .sort((a, b) => a[0] - b[0])
@@ -57,24 +76,23 @@ function knots(rows) {
     });
 }
 
-function interpolate(points, scrollPx) {
-  if (points.length < 2 || scrollPx < points[0].scrollPx || scrollPx > points.at(-1).scrollPx)
-    return null;
+function interpolate(points: ScrollLayerCurve['knots'], scrollPx: number): Box | null {
+  if (points.length < 2 || scrollPx < points[0].scrollPx || scrollPx > points.at(-1)!.scrollPx) return null;
   const right = points.findIndex((p) => p.scrollPx >= scrollPx);
   const b = points[right];
-  if (b.scrollPx === scrollPx) return [...b.box];
+  if (b.scrollPx === scrollPx) return [...b.box] as Box;
   const a = points[right - 1];
   const fraction = (scrollPx - a.scrollPx) / (b.scrollPx - a.scrollPx);
   return box(a.box.map((v, j) => v * (1 - fraction) + b.box[j] * fraction));
 }
 
-function error(a, b) {
+function error(a: readonly number[], b: readonly number[]) {
   const result = Math.max(...a.map((v, j) => Math.abs(v - b[j])));
   if (!Number.isFinite(result)) throw new RangeError('Unsafe calibration error');
   return result;
 }
 
-function crossValidate(rows) {
+function crossValidate(rows: readonly Row[]) {
   if (rows.length < 16) return null;
   let maxErrorPx = 0,
     observed = 0;
@@ -91,13 +109,18 @@ function crossValidate(rows) {
   return { maxErrorPx, observed, planned: rows.length };
 }
 
-function curve(rows) {
+function curve(rows: readonly Row[]): ScrollLayerCurve {
   // A direct curve remains the default. A lag needs accurate first-visit
   // interpolation on all held-out calibration folds, with enough coverage.
-  let selected = { lag: 0, basis: 0, validation: null, knots: knots(rows) };
+  let selected: Omit<ScrollLayerCurve, 'rangePx'> = {
+    lag: 0,
+    basis: 0,
+    validation: null,
+    knots: knots(rows),
+  };
   let best = Infinity;
-  for (const lag of [0, 1]) {
-    for (const basis of [0, 1]) {
+  for (const lag of [0, 1] as const) {
+    for (const basis of [0, 1] as const) {
       const transformedRows = transformed(rows, lag, basis);
       const validation = crossValidate(transformedRows);
       if (!validation || validation.maxErrorPx >= best) continue;
@@ -112,20 +135,25 @@ function curve(rows) {
   };
 }
 
-function follows(direction, offsets) {
+function follows(direction: Direction, offsets: readonly number[]) {
   const sign = direction === 'down' ? 1 : -1;
   return offsets.every((v, i) => !i || sign * (v - offsets[i - 1]) >= 0);
 }
 
-function sufficient(direction, offsets) {
+function sufficient(direction: Direction, offsets: readonly number[]) {
   return offsets.length >= 16 && new Set(offsets).size >= 8 && follows(direction, offsets);
 }
 
-function validateDirection(model, direction, rows) {
+function validateDirection(
+  model: ScrollLayer | ScrollLegModel,
+  direction: Direction,
+  rows: readonly Row[],
+): DirectionValidation {
   const offsets = rows.map((r) => r.scrollPx);
-  const predictions = model.kind === 'leg' && !follows(direction, offsets)
-    ? Array(rows.length).fill(null)
-    : projectScrollLayer(model, direction, offsets).boxes;
+  const predictions: readonly (ScrollBox | null)[] =
+    model.kind === 'leg' && !follows(direction, offsets)
+      ? Array(rows.length).fill(null)
+      : projectScrollLayer(model, direction, offsets).boxes;
   let observed = 0,
     passing = 0,
     maxErrorPx = null,
@@ -139,7 +167,7 @@ function validateDirection(model, direction, rows) {
     if (absolute <= 0.5) passing++;
     if (predictions[0]) {
       const relative = error(
-        prediction.map((v, j) => v - predictions[0][j]),
+        prediction.map((v, j) => v - predictions[0]![j]),
         row.box.map((v, j) => v - rows[0].box[j]),
       );
       relativeMaxErrorPx = Math.max(relativeMaxErrorPx ?? 0, relative);
@@ -160,15 +188,19 @@ function validateDirection(model, direction, rows) {
   };
 }
 
-function validate(model, visit) {
+function validate(model: ScrollLayer, visit: Visit): Validation {
   const directions = Object.fromEntries(
-    ['down', 'up'].map((direction) => [direction, validateDirection(model, direction, visit[direction])]),
-  );
+    (['down', 'up'] as const).map((direction) => [
+      direction,
+      validateDirection(model, direction, visit[direction]),
+    ]),
+  ) as Record<Direction, DirectionValidation>;
   const values = Object.values(directions);
-  const sum = (key) => values.reduce((total, v) => total + v[key], 0);
-  const maximum = (key) => {
+  const sum = (key: 'planned' | 'observed' | 'unsupported' | 'passing' | 'failed') =>
+    values.reduce((total, v) => total + v[key], 0);
+  const maximum = (key: 'maxErrorPx' | 'layoutErrorPx' | 'relativeMaxErrorPx') => {
     const measured = values.map((v) => v[key]).filter((v) => v !== null);
-    return measured.length ? Math.max(...measured) : null;
+    return measured.length ? Math.max(...(measured as number[])) : null;
   };
   return {
     status: values.some((v) => v.status === 'fail')
@@ -192,35 +224,55 @@ function validate(model, visit) {
 // Opposite wheel directions can fill each other's sparse intervals. Only
 // share knots if a separate round trip supports the same response on both
 // legs. Never add validation positions to the calibration or extend a range.
-function reversible(model, rows, visit) {
+function reversible(model: CheckedCurves, rows: Visit, visit: Visit): CheckedCurves {
   const { down, up } = model.directions;
   if (down.lag || up.lag || model.validation.unsupported) return model;
   const points = knots([...rows.down, ...rows.up]);
   if (points.length > 257 || points.some((p) => p.spreadPx > precisionPx)) return model;
-  const shared = (curve) => ({ ...curve, basis: 0, validation: null, knots: points });
-  const candidate = { ...model, directions: { down: shared(down), up: shared(up) } };
+  const shared = (curve: ScrollLayerCurve): ScrollLayerCurve => ({
+    ...curve,
+    basis: 0,
+    validation: null,
+    knots: points,
+  });
+  const candidate: CurveModel = { ...model, directions: { down: shared(down), up: shared(up) } };
   const validation = validate(candidate, visit);
-  if (validation.status !== 'pass' || model.validation.maxErrorPx <= 0.5) return model;
+  if (validation.status !== 'pass' || model.validation.maxErrorPx! <= 0.5) return model;
   return {
     ...candidate,
     validation,
     reversible: {
       observed: validation.observed,
-      maxErrorPx: validation.maxErrorPx,
-      directionalMaxErrorPx: model.validation.maxErrorPx,
+      maxErrorPx: validation.maxErrorPx!,
+      directionalMaxErrorPx: model.validation.maxErrorPx!,
     },
   };
 }
 
 // An offscreen return must not become synthetic training evidence. Verify a
 // single direction on a separate visit and leave the opposite leg unsupported.
-export function fitScrollLeg(direction, training, confirmation) {
+export function fitScrollLeg(
+  direction: 'down' | 'up',
+  training: readonly ScrollLayerRow[],
+  confirmation: readonly ScrollLayerRow[],
+): {
+  readonly diagnosticOnly: true;
+  readonly acceptanceEligible: false;
+  readonly model: ScrollLegModel | null;
+  readonly calibration: ScrollLayerValidation & { readonly layoutErrorPx: number | null };
+  readonly validation: ScrollLayerValidation & { readonly layoutErrorPx: number | null };
+} {
   if (!['down', 'up'].includes(direction) || training === confirmation)
     throw new TypeError('Expected a direction and two independent visits');
   const rows = read(training);
-  if (!sufficient(direction, rows.map((r) => r.scrollPx)))
+  if (
+    !sufficient(
+      direction,
+      rows.map((r) => r.scrollPx),
+    )
+  )
     throw new RangeError('Insufficient monotone training coverage');
-  const model = {
+  const model: ScrollLegModel = {
     schemaVersion: 1,
     diagnosticOnly: true,
     acceptanceEligible: false,
@@ -241,17 +293,22 @@ export function fitScrollLeg(direction, training, confirmation) {
   });
 }
 
-export function fitScrollLayer(down, up, { validation } = {}) {
+export function fitScrollLayer(
+  down: readonly ScrollLayerRow[],
+  up: readonly ScrollLayerRow[],
+  { validation }: { validation?: { down: readonly ScrollLayerRow[]; up: readonly ScrollLayerRow[] } } = {},
+): ScrollLayer {
   const directions = { down: read(down), up: read(up) };
-  const visit =
-    validation === undefined ? null : { down: read(validation.down), up: read(validation.up) };
-  const finish = (model) => {
+  const visit = validation === undefined ? null : { down: read(validation.down), up: read(validation.up) };
+  const finish = (model: ScrollLayer) => {
     if (!visit) return freeze(model);
     const checked = { ...model, validation: validate(model, visit) };
-    return freeze(model.kind === 'curves' ? reversible(checked, directions, visit) : checked);
+    return freeze(
+      model.kind === 'curves' ? reversible(checked as CheckedCurves, directions, visit) : checked,
+    );
   };
   const origin = directions.down[0];
-  for (const kind of ['fixed', 'document']) {
+  for (const kind of ['fixed', 'document'] as const) {
     if (
       Object.values(directions).every((rows) =>
         rows.every((r) => {
@@ -270,7 +327,7 @@ export function fitScrollLayer(down, up, { validation } = {}) {
         origin,
       });
   }
-  const model = {
+  const model: CurveModel = {
     schemaVersion: 1,
     diagnosticOnly: true,
     acceptanceEligible: false,
@@ -280,7 +337,7 @@ export function fitScrollLayer(down, up, { validation } = {}) {
   return finish(model);
 }
 
-function checkedCurve(value) {
+function checkedCurve(value: ScrollLayerCurve | undefined): ScrollLayerCurve {
   if (
     !value ||
     ![0, 1].includes(value.lag) ||
@@ -323,7 +380,16 @@ function checkedCurve(value) {
   return value;
 }
 
-export function projectScrollLayer(model, direction, offsetsPx) {
+export function projectScrollLayer(
+  model: ScrollLayer | ScrollLegModel,
+  direction: 'down' | 'up',
+  offsetsPx: readonly number[],
+): {
+  readonly diagnosticOnly: true;
+  readonly acceptanceEligible: false;
+  readonly boxes: readonly (ScrollBox | null)[];
+  readonly sensitivity: { readonly maxLagEffectPx: number | null; readonly maxCalibrationSpreadPx: number };
+} {
   if (
     !model ||
     model.schemaVersion !== 1 ||
@@ -342,17 +408,20 @@ export function projectScrollLayer(model, direction, offsetsPx) {
     throw new TypeError('Expected 2 to 257 finite offsets including the initial offset');
   if (model.kind === 'leg' && (direction !== model.direction || !follows(direction, offsetsPx)))
     throw new TypeError('Unsupported scroll direction for one-way model');
-  const source = model.kind === 'curves' ? checkedCurve(model.directions?.[direction])
-    : model.kind === 'leg' ? checkedCurve(model.curve) : null;
-  const origin = source ? null : model.origin;
-  if (!source && (!origin || !Number.isFinite(origin.scrollPx)))
-    throw new TypeError('Missing layer origin');
+  const source =
+    model.kind === 'curves'
+      ? checkedCurve(model.directions?.[direction])
+      : model.kind === 'leg'
+        ? checkedCurve(model.curve)
+        : null;
+  const origin = source ? null : (model as Extract<ScrollLayer, { readonly origin: ScrollLayerRow }>).origin;
+  if (!source && (!origin || !Number.isFinite(origin.scrollPx))) throw new TypeError('Missing layer origin');
   if (origin) box(origin.box);
   const boxes = Array.from(offsetsPx, (offset, i) => {
     if (!source)
       return box(
-        origin.box.map((v, j) =>
-          j === 1 && model.kind === 'document' ? v - (offset - origin.scrollPx) : v,
+        origin!.box.map((v, j) =>
+          j === 1 && model.kind === 'document' ? v - (offset - origin!.scrollPx) : v,
         ),
       );
     if (offset < source.rangePx[0] || offset > source.rangePx[1]) return null;
@@ -360,7 +429,7 @@ export function projectScrollLayer(model, direction, offsetsPx) {
     if (value) value[1] -= source.basis * offset;
     return value ? box(value) : null;
   });
-  let maxLagEffectPx = source ? null : 0;
+  let maxLagEffectPx: number | null = source ? null : 0;
   const maxCalibrationSpreadPx = source ? Math.max(...source.knots.map((point) => point.spreadPx)) : 0;
   if (source?.lag) {
     const effects = offsetsPx.map((offset, i) => {
@@ -369,11 +438,11 @@ export function projectScrollLayer(model, direction, offsetsPx) {
       if (!immediate) return null;
       immediate[1] -= source.basis * offset;
       if (!immediate.every(Number.isFinite)) return null;
-      const effect = Math.max(...boxes[i].map((value, j) => Math.abs(value - immediate[j])));
+      const effect = Math.max(...boxes[i]!.map((value, j) => Math.abs(value - immediate[j])));
       return Number.isFinite(effect) ? effect : null;
     });
     // An uncovered frame cannot establish a bound for the complete input.
-    if (effects.every((value) => value !== null)) maxLagEffectPx = Math.max(...effects);
+    if (effects.every((value) => value !== null)) maxLagEffectPx = Math.max(...(effects as number[]));
   }
   return freeze({
     diagnosticOnly: true,

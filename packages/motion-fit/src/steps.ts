@@ -1,5 +1,38 @@
 import { sampleRange, refuse } from './samples.js';
 import { clockTolerance } from './schedule.js';
+import type {
+  MotionFit,
+  Part,
+  ProgressCut,
+  Sample,
+  SourceClock,
+  Split,
+  StepsFit,
+  Insufficient,
+} from './types.js';
+
+type StepsModel = Exclude<StepsFit, Insufficient>;
+type StepsPart = Extract<Part, { selected: 'steps' }>;
+type Clock = (ms: number) => number;
+type StepSource = { times: readonly number[]; clock: SourceClock };
+type StepGap = {
+  left: Sample;
+  right: Sample;
+  index: number;
+  afterJoin?: boolean;
+  beforeJoin?: boolean;
+  terminal?: boolean;
+  delayedStart?: number;
+  inferredJoin?: boolean;
+  atMs?: number;
+  sourceMs?: number;
+  clockCut?: boolean;
+  periodMs?: number;
+  estimatedPeriod?: boolean;
+  estimatedTerminal?: boolean;
+  sourceGrid?: number[];
+  join?: { ms: number; enter: number; exit: number; index: number; px: number };
+};
 
 const minPlateauFraction = 0.3;
 const maxGapFraction = 0.4;
@@ -7,14 +40,11 @@ const maxGapFraction = 0.4;
 // When a source clock is absent, a seconds-based staircase must
 // also give the intended level at every nominal period boundary.
 // Division by the period can round differently from normalization.
-export function consistentPeriods(duration, count) {
+export function consistentPeriods(duration: number, count: number) {
   const period = duration / count;
   for (let i = 1; i < count; i++) {
     const ms = i * period;
-    if (
-      Math.floor(ms / period) !== i ||
-      Math.floor((ms / 1000 / (duration / 1000)) * count) !== i
-    )
+    if (Math.floor(ms / period) !== i || Math.floor((ms / 1000 / (duration / 1000)) * count) !== i)
       return false;
   }
   return true;
@@ -23,12 +53,21 @@ export function consistentPeriods(duration, count) {
 // Compare step clocks only when they assign identical levels to all
 // retained observations. Search on elapsed time, the playback API clock.
 // No observation, fitted boundary or validation threshold is changed.
-export function stepClockAmbiguity(rows, fit) {
+export function stepClockAmbiguity(
+  rows: readonly Sample[],
+  fit: {
+    durationMs: number;
+    startMs: number;
+    fromPx: number;
+    toPx: number;
+    steps: { count: number; css: string; clock?: 'seconds' };
+  },
+): NonNullable<MotionFit['stepClockAmbiguity']> {
   const { durationMs: duration, startMs, steps } = fit;
   const { count } = steps;
   const jumps = steps.css.endsWith('jump-none)') ? count - 1 : count;
-  const seconds = (ms) => (ms / 1000 / (duration / 1000)) * count;
-  const millis = (ms) => (ms / duration) * count;
+  const seconds = (ms: number) => (ms / 1000 / (duration / 1000)) * count;
+  const millis = (ms: number) => (ms / duration) * count;
   const chosen = steps.clock === 'seconds' ? seconds : millis;
   const clocks = [millis, seconds];
   // Scaling elapsed time before division can change the first
@@ -46,13 +85,13 @@ export function stepClockAmbiguity(rows, fit) {
     const p = bits.getFloat64(0);
     if (p > 0 && (delta === 0n || p * count === duration)) clocks.push((ms) => ms / p);
   }
-  const level = (clock, ms) => Math.min(jumps, Math.floor(clock(ms)));
+  const level = (clock: Clock, ms: number) => Math.min(jumps, Math.floor(clock(ms)));
   const supported = clocks.filter((clock) =>
     rows.every(({ ms }) => level(clock, ms - startMs) === level(chosen, ms - startMs)),
   );
-  const cuts = [];
+  const cuts: NonNullable<MotionFit['stepClockAmbiguity']> = [];
   if (supported.length < 2) return cuts;
-  const value = (i) => fit.fromPx + (fit.toPx - fit.fromPx) * (i / jumps);
+  const value = (i: number) => fit.fromPx + (fit.toPx - fit.fromPx) * (i / jumps);
   for (let i = 1; i < count; i++) {
     const crossings = supported.map((clock) => {
       let lo = 0,
@@ -76,17 +115,30 @@ export function stepClockAmbiguity(rows, fit) {
 // Repeated observed plateaus constrain the choice. Unobserved motion is unknown.
 
 /** Fit equal-height jump-end steps with known window and position endpoints. */
-export function fitSteps(rows, { pixelStep = 0, maxErrorPx = 0.5 } = {}) {
+export function fitSteps(
+  rows: readonly Sample[],
+  { pixelStep = 0, maxErrorPx = 0.5 }: { pixelStep?: number; maxErrorPx?: number } = {},
+): StepsFit {
   return detect(rows, pixelStep, maxErrorPx, false);
 }
 
 // A held final level changes the denominator. A start jump before the first
 // observation is unknowable. Reproduce only the observed endpoints.
-export function fitObservedPlateaus(rows, pixelStep, maxErrorPx) {
+export function fitObservedPlateaus(
+  rows: readonly Sample[],
+  pixelStep: number,
+  maxErrorPx: number,
+): StepsFit {
   return detect(rows, pixelStep, maxErrorPx, true);
 }
 
-function detect(rows, pixelStep, maxErrorPx, heldEnd, proposedStart) {
+function detect(
+  rows: readonly Sample[],
+  pixelStep: number,
+  maxErrorPx: number,
+  heldEnd: boolean,
+  proposedStart?: number,
+): StepsFit {
   if (!Number.isFinite(pixelStep) || pixelStep < 0) return refuse('invalid-pixel-step');
   if (!Number.isFinite(maxErrorPx) || maxErrorPx < 0) return refuse('invalid-error-limit');
   const range = sampleRange(rows, 5);
@@ -97,7 +149,7 @@ function detect(rows, pixelStep, maxErrorPx, heldEnd, proposedStart) {
   const times = rows.map((row) => (row.ms - origin) / (last.ms - origin));
   if (times.some((t, i) => !Number.isFinite(t) || (i && t <= times[i - 1]))) return refuse('time-resolution');
 
-  const fits = [];
+  const fits: StepsModel[] = [];
   const tolerance = Math.min(maxErrorPx, 0.5 + pixelStep / 2);
   // Bound both work and the supported family. Every pre-endpoint plateau must
   // have repeated observations, which also bounds the possible step count.
@@ -107,7 +159,7 @@ function detect(rows, pixelStep, maxErrorPx, heldEnd, proposedStart) {
     if (heldEnd && count < 3) continue;
     const jump = Math.abs(span) / jumps;
     if (jump <= Math.max(4 * pixelStep, 4 * tolerance, resolution)) continue;
-    const plateaus = Array.from({ length: count }, () => []);
+    const plateaus = Array.from({ length: count }, (): number[] => []);
     let peak = 0,
       rms = 0,
       accepted = true;
@@ -132,7 +184,7 @@ function detect(rows, pixelStep, maxErrorPx, heldEnd, proposedStart) {
         break;
       }
       const left = observations[0],
-        right = observations.at(-1);
+        right = observations.at(-1)!;
       // A few adjacent samples cannot establish a plateau covering the bin.
       if (
         times[right] - times[left] < interval * minPlateauFraction &&
@@ -163,9 +215,13 @@ function detect(rows, pixelStep, maxErrorPx, heldEnd, proposedStart) {
 
 // Retain the measured endpoints around every jump, including the terminal
 // one. A compact steps() replay does not identify the time inside each gap.
-export function stepTail(rows, entry, maxErrorPx) {
+export function stepTail(
+  rows: readonly Sample[],
+  entry: { estimatedMs: number; reducedMs: number },
+  maxErrorPx: number,
+) {
   const first = rows[0],
-    last = rows.at(-1);
+    last = rows.at(-1)!;
   const startMs = entry.estimatedMs;
   const durationMs = last.ms - startMs;
   const tolerance = Math.min(maxErrorPx, Math.abs(last.px - first.px) * 1e-6);
@@ -173,7 +229,7 @@ export function stepTail(rows, entry, maxErrorPx) {
   if (steps.status !== 'approximation' || steps.count < 3) return null;
   const period = durationMs / steps.count;
   if (Math.abs(startMs - entry.reducedMs) > period / 100) return null;
-  const jumpBrackets = [];
+  const jumpBrackets: Array<{ before: Sample; after: Sample; estimatedMs: number }> = [];
   for (let i = 1; i < rows.length; i++) {
     const before = rows[i - 1],
       after = rows[i];
@@ -184,14 +240,14 @@ export function stepTail(rows, entry, maxErrorPx) {
     jumpBrackets.push({ before, after, estimatedMs });
   }
   if (jumpBrackets.length !== steps.count) return null;
-  const part = { startMs, durationMs, fromPx: first.px, toPx: last.px, selected: 'steps', steps };
+  const part: StepsPart = { startMs, durationMs, fromPx: first.px, toPx: last.px, selected: 'steps', steps };
   return { part, jumpBrackets };
 }
 
 // Adjacent repeated levels identify possible jumps. They do not tell us
 // where the jump occurred or distinguish a jump from a fast continuous ramp.
-export function stepGaps(rows, times = []) {
-  const gaps = [];
+export function stepGaps(rows: readonly Sample[], times: readonly number[] = []): StepGap[] {
+  const gaps: StepGap[] = [];
   const departure = rows.findIndex((r) => r.px !== rows[0].px);
   for (let i = 1; i + 1 < rows.length; i++) {
     const left = rows[i],
@@ -234,16 +290,16 @@ export const jumpResolutionMs = 0.01;
 // Keep the extra keyframe read close to the edge while leaving enough
 // room for a distinct holdout. This is a requested time, not a guarantee
 // about a browser's effective timer resolution.
-export function joinProbeSpan(ms) {
+export function joinProbeSpan(ms: number) {
   return Math.min(jumpResolutionMs, 8 * clockTolerance(ms));
 }
 
 // If a timing marker is unavailable, a retained flat run can still meet
 // a continuous leg. Only use real endpoints with a consistent direction
 // on the moving side. A nearby explicit marker always takes precedence.
-export function plateauTurns(rows, times) {
-  const turns = [];
-  function moving(i, direction) {
+export function plateauTurns(rows: readonly Sample[], times: readonly number[]) {
+  const turns: number[] = [];
+  function moving(i: number, direction: number) {
     if (!rows[i + 3 * direction]) return false;
     const a = rows[i + direction].px - rows[i].px;
     const b = rows[i + 2 * direction].px - rows[i + direction].px;
@@ -267,29 +323,29 @@ export function plateauTurns(rows, times) {
 // The observed bracket is (left, right]. A computed grid point can land
 // exactly on the old level, or a few rounding units outside the bracket.
 // Constrain only the estimate. The original clock and readings stay intact.
-const roundingSlack = (ms) => 16 * Number.EPSILON * ms;
+const roundingSlack = (ms: number) => 16 * Number.EPSILON * ms;
 
-function bracketTime({ left, right }, estimate) {
+function bracketTime({ left, right }: StepGap, estimate: number) {
   const slack = roundingSlack(right.ms);
   if (estimate < left.ms - slack || estimate > right.ms + slack) return;
   if (estimate <= left.ms) return Math.min(right.ms, left.ms + slack);
   return Math.min(estimate, right.ms);
 }
 
-function clockRatios({ delayMs, durationMs }) {
-  return [
-    (ms) => (ms / 1000 - delayMs / 1000) / (durationMs / 1000),
-    (ms) => (ms - delayMs) / durationMs,
-  ];
+function clockRatios({ delayMs, durationMs }: SourceClock): [seconds: Clock, millis: Clock] {
+  return [(ms) => (ms / 1000 - delayMs / 1000) / (durationMs / 1000), (ms) => (ms - delayMs) / durationMs];
 }
 
 // Only switch away from the default seconds calculation when every
 // marker supports direct millisecond arithmetic and an interior reading
 // distinguishes it from both seconds and the nominal keyframe offset.
-function measuredTimebase({ times, clock }) {
+function measuredTimebase({ times, clock }: StepSource): {
+  progress: Clock;
+  measured: 'milliseconds' | 'seconds' | 'activation' | null;
+} {
   const { offsets, progress } = clock;
   const [seconds, millis] = clockRatios(clock);
-  const distinguishes = (chosen, other) =>
+  const distinguishes = (chosen: Clock, other: Clock) =>
     times.some(
       (ms, i) =>
         i > 0 &&
@@ -318,7 +374,7 @@ function measuredTimebase({ times, clock }) {
 
 // Recover the first representable crossing only when the timebase
 // agrees with both measured endpoints and every retained bracket.
-export function calibrateGrid(jumps, source) {
+export function calibrateGrid(jumps: StepGap[], source: StepSource) {
   const { times, clock } = source;
   const { progress, measured } = measuredTimebase(source);
   for (let i = 1; i < times.length; i++) {
@@ -360,7 +416,7 @@ export function calibrateGrid(jumps, source) {
         continue;
     }
     const from = clock.offsets[i - 1];
-    const level = (ms) => ((progress(ms) - from) / (clock.offsets[i] - from)) * (grid.length + 1);
+    const level = (ms: number) => ((progress(ms) - from) / (clock.offsets[i] - from)) * (grid.length + 1);
     if (!grid.every((g, j) => level(g.left.ms) < j + 1 && level(g.right.ms) >= j + 1)) continue;
     grid.forEach((g, j) => {
       g.atMs = firstCrossing(level, j + 1, g.left.ms, g.right.ms);
@@ -371,7 +427,7 @@ export function calibrateGrid(jumps, source) {
   return measured;
 }
 
-function firstCrossing(level, index, lo, hi) {
+function firstCrossing(level: Clock, index: number, lo: number, hi: number) {
   for (;;) {
     const mid = lo + (hi - lo) / 2;
     if (mid === lo || mid === hi) return hi;
@@ -382,22 +438,22 @@ function firstCrossing(level, index, lo, hi) {
 
 // A local steps() tween restarts its clock. Only replace a ramp
 // when every clock agrees on the first representable crossing.
-export function consistentHeldGrid({ times, clock }, count) {
-  const start = times.at(-2),
-    span = times.at(-1) - start,
-    offset = clock.offsets.at(-2);
+export function consistentHeldGrid({ times, clock }: StepSource, count: number) {
+  const start = times.at(-2)!,
+    span = times.at(-1)! - start,
+    offset = clock.offsets.at(-2)!;
   const period = span / count;
-  const clocks = [
-    ...clockRatios(clock).map((read) => (ms) => ((read(ms) - offset) / (1 - offset)) * count),
+  const clocks: Clock[] = [
+    ...clockRatios(clock).map((read) => (ms: number) => ((read(ms) - offset) / (1 - offset)) * count),
     (ms) => ((ms - start) / span) * count,
     (ms) => ((ms - start) * count) / span,
     (ms) => ((ms - start) / 1000 / (span / 1000)) * count,
     (ms) => (ms - start) / period,
   ];
   for (let j = 1; j < count; j++) {
-    const cut = firstCrossing(clocks[0], j, start, times.at(-1));
+    const cut = firstCrossing(clocks[0], j, start, times.at(-1)!);
     for (let i = 1; i < clocks.length; i++)
-      if (firstCrossing(clocks[i], j, start, times.at(-1)) !== cut) return false;
+      if (firstCrossing(clocks[i], j, start, times.at(-1)!) !== cut) return false;
   }
   return true;
 }
@@ -405,7 +461,11 @@ export function consistentHeldGrid({ times, clock }, count) {
 // Test only source clocks consistent with every marker. A compact
 // tween can also restart its clock at the measured leg boundary.
 // Report disagreements between readings without changing any score.
-export function sourceStepAmbiguity(rows, segments, { times, clock }) {
+export function sourceStepAmbiguity(
+  rows: readonly Sample[],
+  segments: { parts: readonly Part[]; ranges: Extract<Split, { status: 'segmented' }>['ranges'] },
+  { times, clock }: StepSource,
+) {
   const { delayMs, durationMs, offsets, progress, activation } = clock;
   const clocks = clockRatios(clock).filter((read) => {
     if (activation && read(activation.afterMs) !== activation.progress) return false;
@@ -414,7 +474,7 @@ export function sourceStepAmbiguity(rows, segments, { times, clock }) {
     );
   });
   if (!clocks.length) return [];
-  const cuts = [];
+  const cuts: NonNullable<NonNullable<MotionFit['sourceTiming']>['stepClockAmbiguity']> = [];
   for (const [partIndex, part] of segments.parts.entries()) {
     if (part.selected !== 'steps' || part.steps.count < 2) continue;
     const { startIndex, endIndex } = segments.ranges[partIndex];
@@ -422,12 +482,12 @@ export function sourceStepAmbiguity(rows, segments, { times, clock }) {
     if (k < 0 || rows[startIndex].ms !== times[k] || rows[endIndex].ms !== times[k + 1]) continue;
     const { count } = part.steps;
     const scales = clocks.map(
-      (read) => (ms) => ((read(ms) - offsets[k]) / (offsets[k + 1] - offsets[k])) * count,
+      (read) => (ms: number) => ((read(ms) - offsets[k]) / (offsets[k + 1] - offsets[k])) * count,
     );
     if (!part.steps.sourceCutsMs)
-      scales.push((ms) => ((ms - times[k]) / (times[k + 1] - times[k])) * count);
+      scales.push((ms: number) => ((ms - times[k]) / (times[k + 1] - times[k])) * count);
     if (scales.length < 2) continue;
-    const levels = [];
+    const levels: number[] = [];
     let supported = true;
     for (let j = startIndex; j < endIndex; j++) {
       const { ms, px } = rows[j];
@@ -449,8 +509,7 @@ export function sourceStepAmbiguity(rows, segments, { times, clock }) {
       const earliestMs = Math.min(...crossings);
       const latestMs = Math.max(...crossings);
       const spreadPx = Math.abs(levels[index] - levels[index - 1]);
-      if (earliestMs < latestMs && spreadPx)
-        cuts.push({ partIndex, index, earliestMs, latestMs, spreadPx });
+      if (earliestMs < latestMs && spreadPx) cuts.push({ partIndex, index, earliestMs, latestMs, spreadPx });
     }
   }
   return cuts;
@@ -460,7 +519,7 @@ export function sourceStepAmbiguity(rows, segments, { times, clock }) {
 // at a shared keyframe. Require two calibrated trains, sustained levels
 // on both sides and a measured join or a close retained bracket.
 // A missing join stays unresolved even when the clock chooses a side.
-export function joinStaircases(rows, jumps, { times, clock }) {
+export function joinStaircases(rows: readonly Sample[], jumps: StepGap[], { times, clock }: StepSource) {
   for (let i = 1; i < times.length - 1 && jumps.length < 64; i++) {
     const ms = times[i];
     if (clock.progress[i] !== clock.offsets[i]) continue;
@@ -478,8 +537,8 @@ export function joinStaircases(rows, jumps, { times, clock }) {
       before.left.ms <= times[i - 1] ||
       after.right.ms >= times[i + 1] ||
       after.index <= index ||
-      ms - left.ms > maxGapFraction * (ms - before.atMs) ||
-      after.left.ms - ms < minPlateauFraction * (after.atMs - ms) ||
+      ms - left.ms > maxGapFraction * (ms - before.atMs!) ||
+      after.left.ms - ms < minPlateauFraction * (after.atMs! - ms) ||
       rows.slice(before.index, index).some((r) => r.px !== left.px) ||
       rows.slice(index, after.index).some((r) => r.px !== right.px)
     )
@@ -488,9 +547,9 @@ export function joinStaircases(rows, jumps, { times, clock }) {
       jumps.splice(next, 0, { left, right, index, atMs: ms, beforeJoin: true });
     } else if (
       ms - left.ms <= jumpResolutionMs &&
-      right.ms - ms <= maxGapFraction * (after.atMs - ms) &&
-      after.left.ms - right.ms >= minPlateauFraction * (after.atMs - ms) &&
-      left.ms - before.right.ms >= minPlateauFraction * (ms - before.atMs)
+      right.ms - ms <= maxGapFraction * (after.atMs! - ms) &&
+      after.left.ms - right.ms >= minPlateauFraction * (after.atMs! - ms) &&
+      left.ms - before.right.ms >= minPlateauFraction * (ms - before.atMs!)
     ) {
       jumps.splice(next, 0, { left, right, index, sourceMs: ms });
     }
@@ -499,27 +558,27 @@ export function joinStaircases(rows, jumps, { times, clock }) {
 
 // A shifted step clock is admissible only when the initial jump is
 // independently bracketed and every transition follows the same train.
-function trainLevels(grid) {
+function trainLevels(grid: readonly StepGap[]) {
   if (!grid.length) return;
   const levels = [grid[0].left.px];
   for (const g of grid) {
     if (levels.at(-1) !== g.left.px) return;
     levels.push(g.right.px);
   }
-  const height = (levels.at(-1) - levels[0]) / grid.length;
+  const height = (levels.at(-1)! - levels[0]) / grid.length;
   if (
     !Number.isFinite(height) ||
     !height ||
     levels.some((px, i) => Math.abs(px - levels[0] - i * height) > Math.abs(height) * 1e-5)
   )
     return;
-  return { height, first: levels[0], last: levels.at(-1) };
+  return { height, first: levels[0], last: levels.at(-1)! };
 }
 
 // Add the initial step before flooring. Near an integer, this addition
 // itself can change the represented level. Retain every measured bracket.
-function shiftGrid(grid, read, from, to) {
-  const level = (t) => ((read(t) - from) / (to - from)) * (grid.length + 1) + 1;
+function shiftGrid(grid: readonly StepGap[], read: Clock, from: number, to: number) {
+  const level = (t: number) => ((read(t) - from) / (to - from)) * (grid.length + 1) + 1;
   if (!grid.every((g, j) => level(g.left.ms) < j + 2 && level(g.right.ms) >= j + 2)) return;
   grid.forEach((g, j) => {
     g.atMs = firstCrossing(level, j + 2, g.left.ms, g.right.ms);
@@ -527,15 +586,15 @@ function shiftGrid(grid, read, from, to) {
   return level;
 }
 
-function calibrateStarts(jumps, { times, clock }, read) {
+function calibrateStarts(jumps: StepGap[], { times, clock }: StepSource, read: Clock) {
   const { activation, offsets, progress } = clock;
   const [first] = jumps;
   if (
     read(times[1]) !== progress[1] ||
     first.delayedStart !== clock.delayMs ||
-    first.left.ms > activation.beforeMs ||
-    first.right.ms < activation.afterMs ||
-    read(activation.afterMs) !== activation.progress
+    first.left.ms > activation!.beforeMs ||
+    first.right.ms < activation!.afterMs ||
+    read(activation!.afterMs) !== activation!.progress
   )
     return;
   const inside = jumps.slice(1).filter((g) => g.right.ms < times[1]);
@@ -596,13 +655,15 @@ function calibrateStarts(jumps, { times, clock }, read) {
 // three measured constant runs and two consecutive source markers whose
 // recorded progress agrees with the observed side of each boundary.
 // Preserve the original gaps even when the markers select playback times.
-export function pulseCuts(rows, source) {
-  if (rows[0].px !== rows.at(-1).px) return;
+export function pulseCuts(rows: readonly Sample[], source: StepSource) {
+  if (rows[0].px !== rows.at(-1)!.px) return;
   const gaps = stepGaps(rows);
   if (gaps.length !== 2) return;
   const [a, b] = gaps;
   if (
-    a.index < 2 || b.index - a.index < 3 || b.index + 1 >= rows.length ||
+    a.index < 2 ||
+    b.index - a.index < 3 ||
+    b.index + 1 >= rows.length ||
     rows.some((r, i) => r.px !== (i < a.index || i >= b.index ? rows[0].px : a.right.px))
   )
     return;
@@ -617,7 +678,10 @@ export function pulseCuts(rows, source) {
     const { left, right } = gap;
     const before = clock.progress[i] < clock.offsets[i];
     if (
-      ms < left.ms || ms > right.ms || (ms === left.ms && !before) || (ms === right.ms && before) ||
+      ms < left.ms ||
+      ms > right.ms ||
+      (ms === left.ms && !before) ||
+      (ms === right.ms && before) ||
       right.ms - left.ms > maxGapFraction * width ||
       Math.min(ms - left.ms, right.ms - ms) > 3 * joinProbeSpan(ms)
     )
@@ -629,26 +693,34 @@ export function pulseCuts(rows, source) {
 
 // The same millisecond value can round to either side of an offset on
 // the source clock. Only refine a jump already seen in the retained data.
-export function alignProgress(jumps, source, rows) {
-  const applied = [];
+export function alignProgress(
+  jumps: StepGap[],
+  source: StepSource | null | undefined,
+  rows?: readonly Sample[],
+) {
+  const applied: ProgressCut[] = [];
   if (!source) return applied;
   const { times, clock } = source;
   const { measured, progress } = measuredTimebase(source);
-  const calibrated = measured && times.every((t, i) =>
-    i === times.length - 1 || progress(t) === clock.progress[i],
-  );
+  const calibrated =
+    measured && times.every((t, i) => i === times.length - 1 || progress(t) === clock.progress[i]);
   for (const gap of jumps) {
     const { left, right, index, delayedStart } = gap;
     let { sourceMs } = gap;
     // A nearby side probe may be absent. Only use a single marker
     // when both levels still repeat and the gap remains localized.
     if (
-      sourceMs === undefined && !gap.clockCut && right.ms - left.ms <= jumpResolutionMs &&
-      rows?.[index - 2]?.px === left.px && rows[index + 1]?.px === right.px
+      sourceMs === undefined &&
+      !gap.clockCut &&
+      right.ms - left.ms <= jumpResolutionMs &&
+      rows?.[index - 2]?.px === left.px &&
+      rows[index + 1]?.px === right.px
     ) {
       const i = times.findIndex((t) => t >= left.ms);
       if (
-        i > 0 && times[i] < right.ms && times[i + 1] > right.ms &&
+        i > 0 &&
+        times[i] < right.ms &&
+        times[i + 1] > right.ms &&
         Math.min(times[i] - left.ms, right.ms - times[i]) <= 3 * joinProbeSpan(right.ms) &&
         (times[i] > left.ms || clock.progress[i] < clock.offsets[i])
       )
@@ -677,7 +749,7 @@ export function alignProgress(jumps, source, rows) {
 // A train may have a delay or a held tail. Infer the period from one
 // supported end only when all the other brackets constrain the same
 // interval. The midpoint is an estimate, never a new measurement.
-function oneSidedGrid(inside, start, end, fromStart) {
+function oneSidedGrid(inside: readonly StepGap[], start: number, end: number, fromStart: boolean) {
   if (inside.length < 3) return;
   let lo = 0,
     hi = (end - start) / (inside.length + 1);
@@ -702,7 +774,7 @@ function oneSidedGrid(inside, start, end, fromStart) {
 // For jump i the observed interval bounds the common period by
 // (left - start) / i < period <= (right - start) / i. Intersect
 // only narrow brackets, so a wide jump cannot justify itself.
-function periodSupport(inside, start, period) {
+function periodSupport(inside: readonly StepGap[], start: number, period: number) {
   let lower = 0,
     upper = Infinity,
     count = 0;
@@ -721,10 +793,15 @@ function periodSupport(inside, start, period) {
 
 // Reserve a single end jump for a well localized transition. A mixed
 // staircase can change direction and have unequal spacing and heights.
-export function stepCuts(rows, times, sourceTimes = [], approaches) {
+export function stepCuts(
+  rows: readonly Sample[],
+  times: readonly number[],
+  sourceTimes: readonly number[] = [],
+  approaches?: Set<number>,
+): StepGap[] {
   const gaps = stepGaps(rows, times);
   if (gaps.length > 64) return [];
-  const localized = ({ left, right }) => right.ms - left.ms <= jumpResolutionMs;
+  const localized = ({ left, right }: StepGap) => right.ms - left.ms <= jumpResolutionMs;
   for (const gap of gaps) {
     if (gap.afterJoin) gap.atMs = bracketTime(gap, gap.left.ms);
     if (gap.inferredJoin) gap.atMs = bracketTime(gap, gap.left.ms + (gap.right.ms - gap.left.ms) / 2);
@@ -777,8 +854,8 @@ export function stepCuts(rows, times, sourceTimes = [], approaches) {
     rows[0].ms,
     ...times,
     ...extra,
-    ...gaps.filter((g) => g.inferredJoin && g.sourceMs === undefined).map((g) => g.atMs),
-    rows.at(-1).ms,
+    ...gaps.filter((g) => g.inferredJoin && g.sourceMs === undefined).map((g) => g.atMs!),
+    rows.at(-1)!.ms,
   ].sort((a, b) => a - b);
   for (let i = 1; i < anchors.length; i++) {
     const start = anchors[i - 1],
@@ -807,7 +884,7 @@ export function stepCuts(rows, times, sourceTimes = [], approaches) {
         recorded[0].px !== recorded[1]?.px
       )
         continue;
-      const tolerance = Math.abs(recorded[0].px - recorded.at(-1).px) * 1e-6;
+      const tolerance = Math.abs(recorded[0].px - recorded.at(-1)!.px) * 1e-6;
       const model = detect(recorded, 0, tolerance, false, start);
       if (model.status !== 'approximation' || model.count !== inside.length + 1) continue;
       proposed = true;
@@ -816,7 +893,8 @@ export function stepCuts(rows, times, sourceTimes = [], approaches) {
     // bracketed by actual readings and successive displacements agree.
     const height = inside[0].right.px - inside[0].left.px;
     if (!Number.isFinite(height)) continue;
-    const matches = ({ left, right }) => Math.abs(right.px - left.px - height) <= Math.abs(height) * 1e-5;
+    const matches = ({ left, right }: StepGap) =>
+      Math.abs(right.px - left.px - height) <= Math.abs(height) * 1e-5;
     if (!inside.every((g, j) => matches(g) && (!j || inside[j - 1].right.px === g.left.px))) continue;
     const leading = gaps.some(
       (g) =>
@@ -827,7 +905,7 @@ export function stepCuts(rows, times, sourceTimes = [], approaches) {
     const trailing = gaps.some(
       (g) =>
         matches(g) &&
-        g.left.px === inside.at(-1).right.px &&
+        g.left.px === inside.at(-1)!.right.px &&
         [g.left.ms, g.right.ms, g.atMs, g.sourceMs].includes(end),
     );
     if (inside.length === 1 && !leading && !trailing) {
@@ -840,12 +918,14 @@ export function stepCuts(rows, times, sourceTimes = [], approaches) {
         anchors.length < 3 ||
         right.ms - left.ms > period / 100 ||
         left.ms - levels[0].ms < minPlateauFraction * period ||
-        levels.at(-1).ms - right.ms < minPlateauFraction * period ||
+        levels.at(-1)!.ms - right.ms < minPlateauFraction * period ||
         levels.some((r) => r.px !== (r.ms <= left.ms ? left.px : right.px))
       )
         continue;
     }
-    let grid = inside.map((g, j) => bracketTime(g, start + (end - start) * ((j + 1) / (inside.length + 1))));
+    let grid: (number | undefined)[] | undefined = inside.map((g, j) =>
+      bracketTime(g, start + (end - start) * ((j + 1) / (inside.length + 1))),
+    );
     if (grid.includes(undefined)) {
       if (wide || leading === trailing) continue;
       grid = oneSidedGrid(inside, start, end, leading);
@@ -853,7 +933,7 @@ export function stepCuts(rows, times, sourceTimes = [], approaches) {
       for (const gap of inside) gap.estimatedPeriod = true;
     }
     if (proposed) {
-      approaches.add(start);
+      approaches!.add(start);
       for (const gap of inside) gap.estimatedPeriod = true;
     }
     inside.forEach((g, j) => {
@@ -865,10 +945,10 @@ export function stepCuts(rows, times, sourceTimes = [], approaches) {
     // A withheld endpoint probe can leave a long final interval. Only
     // extend a supported train across a measured, uninterrupted plateau.
     // Keep the entire gap as uncertainty, including the inferred endpoint.
-    const last = gaps.at(-1);
+    const last = gaps.at(-1)!;
     if (trailing && last.right === rows.at(-1) && last.right.ms === end && !localized(last)) {
-      const previous = inside.at(-1);
-      const interval = end - grid.at(-1);
+      const previous = inside.at(-1)!;
+      const interval = end - grid.at(-1)!;
       const measured = last.left.ms - previous.right.ms;
       const gap = end - last.left.ms;
       // A tight extrapolation still requires a measured majority of
@@ -893,18 +973,16 @@ export function stepCuts(rows, times, sourceTimes = [], approaches) {
 // A single near-edge observation can hide a wide gap to the next
 // sample on the same plateau. Seek extra readings on the sparse side
 // before trusting that the bracket can survive an omission.
-export function sparseSides(rows, hints) {
-  const times = [];
+export function sparseSides(rows: readonly Sample[], hints: readonly number[]) {
+  const times: Array<[ms: number, towardMs: number, spanMs?: number]> = [];
   const cuts = stepCuts(rows, hints);
   for (const { left, right, index, periodMs } of cuts) {
     if (!periodMs || right.ms - left.ms > jumpResolutionMs) continue;
     const before = rows[index - 2],
       after = rows[index + 1];
     const maxGap = periodMs * maxGapFraction;
-    if (before?.px === left.px && right.ms - before.ms > maxGap)
-      times.push([left.ms, before.ms]);
-    if (after?.px === right.px && after.ms - left.ms > maxGap)
-      times.push([right.ms, after.ms]);
+    if (before?.px === left.px && right.ms - before.ms > maxGap) times.push([left.ms, before.ms]);
+    if (after?.px === right.px && after.ms - left.ms > maxGap) times.push([right.ms, after.ms]);
   }
   // At the end of a continuous movement, a distant first repeat
   // can stretch the curve into the hold when the join is omitted.
@@ -922,7 +1000,7 @@ export function sparseSides(rows, hints) {
 
 // Limit extra support to observed turns into a hold. A discontinuity
 // right at the marker can otherwise masquerade as a new staircase.
-export function movingToHold(rows, i) {
+export function movingToHold(rows: readonly Sample[], i: number) {
   if (i < 3 || !rows[i + 1] || rows[i].px !== rows[i + 1].px) return false;
   const a = rows[i].px - rows[i - 1].px;
   const b = rows[i - 1].px - rows[i - 2].px;

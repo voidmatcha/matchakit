@@ -1,27 +1,36 @@
+import type { LinearFit, Sample } from './types.js';
 import { sampleRange, refuse } from './samples.js';
+
+type Position = Pick<Sample, 'ms' | 'px'>;
+type Stop = [time: number, value: number];
+type Linear = Exclude<LinearFit, { status: 'insufficient' }>;
+type PeakMode = 'oscillation' | 'smooth';
 
 // CSS linear() approximation of one complete observed scalar displacement.
 // The error limit applies to supplied samples. Motion between them is unknown.
 
-function interpolate(x, x0, y0, x1, y1) {
+function interpolate(x: number, x0: number, y0: number, x1: number, y1: number) {
   const fraction = (x - x0) / (x1 - x0);
   return y0 * (1 - fraction) + y1 * fraction;
 }
 
 /** Reduce time-stamped pixel samples to explicit CSS linear() stops. */
-export function fitLinear(rows, { maxErrorPx = 0.5 } = {}) {
+export function fitLinear(
+  rows: readonly Sample[],
+  { maxErrorPx = 0.5 }: { maxErrorPx?: number } = {},
+): LinearFit {
   return reduce(rows, maxErrorPx, 0);
 }
 
 // A ramp with two holds needs only four stops. Look for a slower
 // entrance and exit and extra stops on both halves of the movement.
-function hasHeldBend(rows, stops, limit) {
+function hasHeldBend(rows: readonly Sample[], stops: readonly Stop[], limit: number) {
   const first = rows[0],
-    last = rows.at(-1);
-  if (stops.length < 6 || rows[1].px !== first.px || rows.at(-2).px !== last.px) return false;
+    last = rows.at(-1)!;
+  if (stops.length < 6 || rows[1].px !== first.px || rows.at(-2)!.px !== last.px) return false;
   const left = rows.findIndex((r) => r.px !== first.px) - 1;
   const right = rows.findLastIndex((r) => r.px !== last.px) + 1;
-  const speed = (i, j) => Math.abs((rows[j].px - rows[i].px) / (rows[j].ms - rows[i].ms));
+  const speed = (i: number, j: number) => Math.abs((rows[j].px - rows[i].px) / (rows[j].ms - rows[i].ms));
   return (
     Math.abs(rows[left + 1].px - first.px) < limit &&
     Math.abs(rows[right - 1].px - last.px) < limit &&
@@ -34,17 +43,22 @@ function hasHeldBend(rows, stops, limit) {
 
 // Use this only for a complete movement selected for linear() playback.
 // Windowed curves and synthetic samples already have their own error allocation.
-export function refineArc(rows, linear, limit, reversalLeg = false) {
+export function refineArc(
+  rows: readonly Sample[],
+  linear: Linear,
+  limit: number,
+  reversalLeg = false,
+): Linear {
   if (linear.stops.length <= 2 || linear.maxErrorPx <= limit / 2) return linear;
   const first = rows[0],
-    last = rows.at(-1),
+    last = rows.at(-1)!,
     span = last.px - first.px;
   // A reversing leg can cross its chord, so the one-sided margin below
   // cannot describe it. Keep the original reduction and split only
   // where neighboring residuals support a common interior peak.
   const turns =
     rows[1].px === first.px &&
-    rows.at(-2).px === last.px &&
+    rows.at(-2)!.px === last.px &&
     rows.some((r, i) => i && Math.sign(span) * (r.px - rows[i - 1].px) < 0);
   if (turns || reversalLeg)
     return preferReduction(linear, reduce(rows, limit, 0, false, turns ? 'oscillation' : 'smooth'));
@@ -66,10 +80,7 @@ export function refineArc(rows, linear, limit, reversalLeg = false) {
       continue;
     }
     // A change beside a plateau may be a jump.
-    if (
-      Math.abs(delta) > limit &&
-      (rows[i - 2]?.px === rows[i - 1].px || rows[i + 1]?.px === px)
-    )
+    if (Math.abs(delta) > limit && (rows[i - 2]?.px === rows[i - 1].px || rows[i + 1]?.px === px))
       return linear;
     const residual = px - interpolate(ms, first.ms, first.px, last.ms, last.px);
     if (!side) side = Math.sign(residual);
@@ -81,7 +92,7 @@ export function refineArc(rows, linear, limit, reversalLeg = false) {
   return preferReduction(linear, reduce(rows, limit, side, heldBend));
 }
 
-function preferReduction(linear, candidate) {
+function preferReduction(linear: Linear, candidate: LinearFit): Linear {
   return candidate.status === 'approximation' &&
     candidate.maxErrorPx <= linear.maxErrorPx &&
     candidate.rmsePx <= linear.rmsePx
@@ -91,11 +102,11 @@ function preferReduction(linear, candidate) {
 
 // Estimate the peak of the signed residual on an irregular clock. A
 // predicted excursion requests a measured stop, never a synthetic one.
-function residualPeak(rows, left, right, i, smooth) {
+function residualPeak(rows: readonly Sample[], left: number, right: number, i: number, smooth: boolean) {
   const a = rows[i - 1],
     b = rows[i],
     c = rows[i + 1];
-  const error = ({ ms, px }) =>
+  const error = ({ ms, px }: Position) =>
     px - interpolate(ms, rows[left].ms, rows[left].px, rows[right].ms, rows[right].px);
   const leftError = error(a),
     y = error(b),
@@ -142,12 +153,18 @@ function residualPeak(rows, left, right, i, smooth) {
   if (!(before * after < 0)) return 0;
   // The second divided difference is the quadratic coefficient.
   const curvature = (after - before) / (c.ms - a.ms);
-  const offset = -((b.ms - a.ms) + before / curvature) / 2;
+  const offset = -(b.ms - a.ms + before / curvature) / 2;
   if (!(a.ms < b.ms + offset && b.ms + offset < c.ms)) return 0;
   return Math.abs(y - curvature * offset * offset);
 }
 
-function reduce(rows, maxErrorPx, side, heldBend = false, peakMode) {
+function reduce(
+  rows: readonly Sample[],
+  maxErrorPx: number,
+  side: number,
+  heldBend = false,
+  peakMode?: PeakMode,
+): LinearFit {
   if (typeof maxErrorPx !== 'number' || !Number.isFinite(maxErrorPx) || maxErrorPx < 0)
     return refuse('invalid-error-limit');
   const range = sampleRange(rows, 2);
@@ -164,8 +181,7 @@ function reduce(rows, maxErrorPx, side, heldBend = false, peakMode) {
   });
   if (
     knots.some(
-      (k, i) =>
-        !Number.isFinite(k.value) || !Number.isFinite(k.time) || (i && k.time <= knots[i - 1].time),
+      (k, i) => !Number.isFinite(k.value) || !Number.isFinite(k.time) || (i && k.time <= knots[i - 1].time),
     )
   )
     return refuse('serialization-resolution');
@@ -173,20 +189,14 @@ function reduce(rows, maxErrorPx, side, heldBend = false, peakMode) {
   // Iterative Ramer-Douglas-Peucker uses vertical error at the measured times.
   // A perpendicular line distance would give the wrong pixel-error contract.
   const selected = new Set([0, rows.length - 1]);
-  const pending = [[0, rows.length - 1]];
+  const pending: Array<[number, number]> = [[0, rows.length - 1]];
   while (pending.length) {
-    const [left, right] = pending.pop();
+    const [left, right] = pending.pop()!;
     let peak = 0,
       bias = 0,
       split = -1;
     for (let i = left + 1; i < right; i++) {
-      const expected = interpolate(
-        rows[i].ms,
-        rows[left].ms,
-        rows[left].px,
-        rows[right].ms,
-        rows[right].px,
-      );
+      const expected = interpolate(rows[i].ms, rows[left].ms, rows[left].px, rows[right].ms, rows[right].px);
       const error = Math.abs(expected - rows[i].px);
       if (side || heldBend) bias += (rows[i].px - expected) / (right - left - 1);
       if (error > peak) {
@@ -212,15 +222,10 @@ function reduce(rows, maxErrorPx, side, heldBend = false, peakMode) {
   // Add every violating observation and recheck the serialized result itself.
   for (let pass = 0; pass <= rows.length; pass++) {
     const indices = [...selected].sort((a, b) => a - b);
-    const stops = indices.map((i) => [knots[i].time, knots[i].value]);
-    const {
-      violations,
-      maxErrorPx: peak,
-      rmsePx: rootMeanSquare,
-    } = measureStops(rows, stops, maxErrorPx);
+    const stops = indices.map((i): Stop => [knots[i].time, knots[i].value]);
+    const { violations, maxErrorPx: peak, rmsePx: rootMeanSquare } = measureStops(rows, stops, maxErrorPx);
     if (!violations.length) {
-      const css =
-        'linear(' + indices.map((i) => `${knots[i].value} ${knots[i].percent}%`).join(', ') + ')';
+      const css = 'linear(' + indices.map((i) => `${knots[i].value} ${knots[i].percent}%`).join(', ') + ')';
       return { status: 'approximation', css, stops, maxErrorPx: peak, rmsePx: rootMeanSquare };
     }
     const size = selected.size;
@@ -232,12 +237,16 @@ function reduce(rows, maxErrorPx, side, heldBend = false, peakMode) {
 
 // Recheck the exact normalized stops exported to CSS. The original timestamps
 // and endpoints stay authoritative even if the candidate used a shorter window.
-export function measureStops(rows, stops, limit) {
+export function measureStops(
+  rows: readonly Position[],
+  stops: readonly (readonly [number, number])[],
+  limit: number,
+) {
   const first = rows[0],
-    last = rows.at(-1);
+    last = rows.at(-1)!;
   const span = last.px - first.px,
     duration = last.ms - first.ms;
-  const violations = [];
+  const violations: number[] = [];
   let segment = 1,
     peak = 0,
     rmse = 0;
@@ -257,11 +266,21 @@ export function measureStops(rows, stops, limit) {
 // The two adjacent observations can already be explicit linear() stops.
 // If refitting the entire movement loses precision, preserve those stops
 // and insert just the intersection in their unobserved interval.
-export function insertCorner(rows, part, joined, maxErrorPx) {
+export function insertCorner<
+  P extends { startMs: number; durationMs: number; fromPx: number; toPx: number; linear: Linear },
+>(
+  rows: readonly Sample[],
+  part: P,
+  joined: {
+    parts: readonly { startMs: number; fromPx: number }[];
+    ranges: readonly { startIndex: number }[];
+  },
+  maxErrorPx: number,
+) {
   const { startMs, durationMs, fromPx, toPx, linear } = part;
   const { startMs: ms, fromPx: px } = joined.parts[1];
   const i = joined.ranges[1].startIndex;
-  const percent = (t) => ((t - startMs) / durationMs) * 100;
+  const percent = (t: number) => ((t - startMs) / durationMs) * 100;
   const left = percent(rows[i - 1].ms) / 100;
   const right = percent(rows[i].ms) / 100;
   const j = linear.stops.findIndex(([t]) => t === right);

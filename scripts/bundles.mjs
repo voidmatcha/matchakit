@@ -46,9 +46,9 @@ function measure(dir, platform, entry, key) {
     return bytes;
   }
   const inputs = Object.keys(output.inputs).map(s => s.replaceAll('\\', '/'));
-  const prefix = '/node_modules/@matchakit/' + entry.split('/')[0] + '/src/';
+  const prefix = '/node_modules/@matchakit/' + entry.split('/')[0] + '/dist/module/';
   assert(inputs.some(s => ('/' + s).includes(prefix)), description + ' did not include ESM source');
-  assert(!inputs.some(s => s.includes('/dist/')), description + ' pulled in a Node wrapper');
+  assert(!inputs.some(s => /\/dist\/(?:cjs|esm)\//.test(s)), description + ' pulled in a Node wrapper');
   const limit = budgetFor(entry, key);
   assert(bytes > 0 && bytes <= limit, description + ': ' + bytes + ' bytes, limit ' + limit);
   return bytes;

@@ -1,14 +1,37 @@
 import { contradictsCubic, fitCubic, fitShortLeg, sampleCubic } from './cubic.js';
+import type { CubicFit, Insufficient, Part, Points, SourceEstimate } from './types.js';
+
+type Row = { ms: number; px: number };
+type Run = {
+  start: number;
+  end: number;
+  first: Row;
+  last: Row;
+  points: Points | null;
+  dt: number;
+  dy: number;
+};
+type Base = { pixelStep: number; maxErrorPx: number };
+type Range = { startIndex: number; endIndex: number };
+type Segmented = { status: 'segmented'; reasons: string[]; ranges: Range[]; parts: Part[] };
+type CubicPart = Extract<Part, { selected: 'cubic' }>;
+type Context = {
+  rows: readonly Row[];
+  tolerance: number;
+  reasons: Set<string>;
+  turns: Set<Run>;
+  maxErrorPx: number;
+};
 
 // A restriction of a cubic Bezier is another cubic. Fit only the observed
 // interior of each leg, then extend its time and position coordinates together.
-function span(rows, start, end, points) {
+function span(rows: readonly Row[], start: number, end: number, points: Points | null): Run {
   const first = rows[start],
     last = rows[end];
   return { start, end, first, last, points, dt: last.ms - first.ms, dy: last.px - first.px };
 }
 
-function longest(rows, start, tolerance) {
+function longest(rows: readonly Row[], start: number, tolerance: number): Run | null {
   const first = rows[start];
   let end = start;
   while (end + 1 < rows.length && rows[end + 1].px === first.px) end++;
@@ -33,8 +56,8 @@ function longest(rows, start, tolerance) {
   // Probe successively longer prefixes, then bracket the last supported one.
   let low = start + 6,
     high = limit,
-    best = null;
-  for (let probe = start + 7; low + 1 < high; ) {
+    best: Run | null = null;
+  for (let probe = start + 7; low + 1 < high;) {
     const fitted = contradictsCubic(rows, start, probe, tolerance)
       ? null
       : fitCubic(rows.slice(start, probe + 1));
@@ -51,12 +74,13 @@ function longest(rows, start, tolerance) {
   return best;
 }
 
-const coord = (u, a, b) => 3 * u * (1 - u) * ((1 - u) * a + u * b) + u ** 3;
-const slope = (u, a, b) => 3 * ((1 - u) ** 2 * a + 2 * u * (1 - u) * (b - a) + u * u * (1 - b));
+const coord = (u: number, a: number, b: number) => 3 * u * (1 - u) * ((1 - u) * a + u * b) + u ** 3;
+const slope = (u: number, a: number, b: number) =>
+  3 * ((1 - u) ** 2 * a + 2 * u * (1 - u) * (b - a) + u * u * (1 - b));
 
 // Return the end of the adjacent increasing branch of x(u). Its derivative
 // is quadratic, so its minimum lies at an endpoint or at the vertex.
-function branch(edge, direction, a, c) {
+function branch(edge: number, direction: number, a: number, c: number) {
   let stop = edge + direction * 0.75;
   const curvature = 1 + 3 * (a - c);
   if (curvature > 0) {
@@ -78,18 +102,18 @@ function branch(edge, direction, a, c) {
 // Interpolate the time coordinate only on the adjacent monotone branch.
 // Near a vertical tangent, seed a short continuation with a local secant.
 // Its result is a hypothesis and must still survive refitting and replay.
-function continuation(run, from, to) {
-  if (!run.points) return (ms) => run.first.px + run.dy * ((ms - run.first.ms) / run.dt);
+function continuation(run: Run, from: number, to: number): ((ms: number) => number) | null {
+  if (!run.points) return (ms: number) => run.first.px + run.dy * ((ms - run.first.ms) / run.dt);
   const [a, b, c, d] = run.points;
   const direction = Math.sign(to - from),
     edge = direction > 0 ? 1 : 0;
   const end = branch(edge, direction, a, c);
-  const x = (u) => coord(u, a, c),
-    y = (u) => run.first.px + run.dy * coord(u, b, d);
+  const x = (u: number) => coord(u, a, c),
+    y = (u: number) => run.first.px + run.dy * coord(u, b, d);
   const reach = (x(end) - edge) * direction;
   const gap = Math.abs(to - from) / run.dt;
   if (!(gap > 0) || gap > 0.4) return null;
-  const value = (distance) => {
+  const value = (distance: number) => {
     let lo = edge,
       hi = end;
     for (let i = 0; i < 40; i++) {
@@ -106,7 +130,7 @@ function continuation(run, from, to) {
     limit >= step
       ? value(limit - step)
       : run.first.px + run.dy * sampleCubic(edge + direction * (limit - step), run.points);
-  return (ms) => {
+  return (ms: number) => {
     const distance = Math.abs(ms - from) / run.dt;
     if (distance <= limit) return value(distance);
     return atLimit + ((distance - limit) * (atLimit - before)) / step;
@@ -115,7 +139,7 @@ function continuation(run, from, to) {
 
 // Measure the largest backwards increment along one continuation.
 // This is a screening heuristic. Check the entire refitted cubic below.
-function backtrack(fn, from, to, dy) {
+function backtrack(fn: (ms: number) => number, from: number, to: number, dy: number) {
   let previous = fn(from),
     worst = 0;
   for (let i = 1; i <= 32; i++) {
@@ -128,7 +152,7 @@ function backtrack(fn, from, to, dy) {
 
 // Only seek intersections within the single unobserved interval. Neither
 // endpoint of the recording nor any observation is shifted.
-function crossing(left, right, context) {
+function crossing(left: Run, right: Run, context: Context): Row | null {
   const { tolerance, reasons, rows, turns, maxErrorPx } = context;
   const start = left.last.ms,
     end = right.first.ms,
@@ -136,8 +160,8 @@ function crossing(left, right, context) {
   const first = continuation(left, start, end),
     second = continuation(right, end, start);
   if (!first || !second) return null;
-  const diff = (ms) => first(ms) - second(ms);
-  const crossings = [];
+  const diff = (ms: number) => first(ms) - second(ms);
+  const crossings: Array<[number, number]> = [];
   let best = start,
     min = Math.abs(diff(start));
   let previous = diff(start),
@@ -229,7 +253,14 @@ function crossing(left, right, context) {
   return { ms: best, px };
 }
 
-function materialize(run, rows, a, b, tolerance, stationaryEnd = false) {
+function materialize(
+  run: Run,
+  rows: readonly Row[],
+  a: Row,
+  b: Row,
+  tolerance: number,
+  stationaryEnd = false,
+): Part | null {
   const dt = b.ms - a.ms,
     dy = b.px - a.px;
   if (dt / 1000 <= 0 || !Number.isFinite(dt) || !Number.isFinite(a.ms + dt) || !Number.isFinite(dy))
@@ -238,14 +269,14 @@ function materialize(run, rows, a, b, tolerance, stationaryEnd = false) {
   if (!run.dy) return dy === 0 ? { ...part, selected: 'hold', hold: { css: 'linear' } } : null;
   if (!dy) return null;
   const observed = rows.slice(run.start, run.end + 1);
-  let points = null;
+  let points: Points | null = null;
   if (run.points) {
     // The inferred endpoints constrain the model, but do not count as
     // observations for admission, residuals or independent validation.
     const interior = observed.filter((r) => r.ms > a.ms && r.ms < b.ms);
     const fit = fitCubic([a, ...interior, b]);
-    if (fit.status === 'insufficient' || fit.points.some((p) => p < -1 || p > 2)) return null;
-    points = stationaryEnd ? [...fit.points.slice(0, 3), 1] : fit.points;
+    if (fit.status === 'insufficient' || fit.points.some((p: number) => p < -1 || p > 2)) return null;
+    points = stationaryEnd ? ([...fit.points.slice(0, 3), 1] as Points) : fit.points;
   }
   const residuals = observed.map((r) => {
     const x = (r.ms - a.ms) / dt;
@@ -287,14 +318,14 @@ function materialize(run, rows, a, b, tolerance, stationaryEnd = false) {
 
 // A source clock constrains the end of each leg, but says nothing about
 // its position. Fit each side independently using only real observations.
-function sourceRun(rows, start, end, tolerance) {
+function sourceRun(rows: readonly Row[], start: number, end: number, tolerance: number): Run | null {
   if (end <= start) return null;
   const run = span(rows, start, end, null);
   const observed = rows.slice(start, end + 1);
   if (!run.dy) return observed.every((r) => r.px === run.first.px) ? run : null;
   if (observed.length < 4) return null;
   const line = continuation(run, run.first.ms, run.last.ms);
-  if (observed.every((r) => Math.abs(r.px - line(r.ms)) <= tolerance)) return run;
+  if (observed.every((r) => Math.abs(r.px - line!(r.ms)) <= tolerance)) return run;
   if (observed.length < 8 || contradictsCubic(rows, start, end, tolerance)) return null;
   const fit = fitCubic(observed);
   if (fit.status === 'insufficient' || fit.maxErrorPx > tolerance) return null;
@@ -304,7 +335,7 @@ function sourceRun(rows, start, end, tolerance) {
 // Invert the position coordinate of a measured prefix only on the adjoining
 // increasing branches of both coordinates. A later intersection after a
 // reversal would make the time of arrival at the plateau ambiguous.
-function arrival(run, px) {
+function arrival(run: Pick<Run, 'first' | 'dt' | 'dy' | 'points'> | null, px: number) {
   if (!run?.dy) return null;
   const level = (px - run.first.px) / run.dy;
   if (!(level > 1)) return null;
@@ -334,33 +365,54 @@ function arrival(run, px) {
 
 // The same projection works backwards when a repeated initial position
 // bounds the start of a movement. Reverse both Bezier coordinates.
-function departure(run, px) {
+function departure(run: Run | null, px: number) {
   if (!run) return null;
   const p = run.points;
-  return arrival({
-    first: run.last, dt: -run.dt, dy: -run.dy,
-    points: p && [1 - p[2], 1 - p[3], 1 - p[0], 1 - p[1]],
-  }, px);
+  return arrival(
+    {
+      first: run.last,
+      dt: -run.dt,
+      dy: -run.dy,
+      points: p && [1 - p[2], 1 - p[3], 1 - p[0], 1 - p[1]],
+    },
+    px,
+  );
 }
 
 // For an eight-reading approach, each seven-reading refit must pass
 // interior leave-one-out checks and predict the excluded moving edge.
-function reducedApproach(rows, start, end, tolerance, omitted) {
+function reducedApproach(
+  rows: readonly Row[],
+  start: number,
+  end: number,
+  tolerance: number,
+  omitted: number,
+) {
   const fit = fitShortLeg(rows.slice(start, end + 1), 8 * tolerance);
   if (!fit) return null;
   const run = span(rows, start, end, fit.points);
   const from = omitted < start ? run.first : run.last;
   const { ms, px } = rows[omitted];
   const predicted = continuation(run, from.ms, ms)?.(ms);
-  return Math.abs(predicted - px) <= tolerance ? run : null;
+  return Math.abs(predicted! - px) <= tolerance ? run : null;
 }
 
 // Predict the same arrival twice, once without the final approach sample.
 // Both estimates must land inside the actual gap. Neither is an observation.
-export function estimateArrival(rows, index, maxErrorPx, start = 0, shortKind) {
+export function estimateArrival(
+  rows: readonly Row[],
+  index: number,
+  maxErrorPx: number,
+  start = 0,
+  shortKind?: 'cubic' | 'line',
+) {
   const count = index - start;
-  const short = shortKind === 'cubic' && count === 8 && start >= 2 &&
-    rows[start - 2].px === rows[start - 1].px && rows[index]?.px === rows[index + 1]?.px;
+  const short =
+    shortKind === 'cubic' &&
+    count === 8 &&
+    start >= 2 &&
+    rows[start - 2].px === rows[start - 1].px &&
+    rows[index]?.px === rows[index + 1]?.px;
   // A straight return can keep four readings after each endpoint omission.
   const line = shortKind === 'line' && count >= 5 && count < 9;
   if ((!short && !line && count < 9) || count > 192 || !rows[index]) return null;
@@ -379,36 +431,59 @@ export function estimateArrival(rows, index, maxErrorPx, start = 0, shortKind) {
   if (!reduced || !(before.ms < reduced.ms && reduced.ms < after.ms)) return null;
   const estimatedMs = estimate.ms,
     reducedMs = reduced.ms;
-  let begin = rows[0], departureBracket;
+  let begin = rows[0],
+    departureBracket: { before: Row; after: Row; estimatedMs: number; reducedMs: number } | undefined;
   if (start) {
-    const a = rows[start - 1], b = rows[start];
+    const a = rows[start - 1],
+      b = rows[start];
     const full = departure(run, a.px);
     const shorter = departure(refit(rows, start + 1, index - 1, tolerance, start), a.px);
     if (
-      !full || !shorter || !(a.ms < full.ms && full.ms < b.ms) ||
+      !full ||
+      !shorter ||
+      !(a.ms < full.ms && full.ms < b.ms) ||
       !(a.ms < shorter.ms && shorter.ms < b.ms) ||
       Math.abs(full.ms - shorter.ms) > (estimatedMs - full.ms) / 100
-    ) return null;
+    )
+      return null;
     departureBracket = { before: a, after: b, estimatedMs: full.ms, reducedMs: shorter.ms };
     begin = { ms: full.ms, px: a.px };
   }
-  const curve = materialize(run, rows, begin, { ms: estimatedMs, px: after.px }, tolerance, estimate.stationary);
-  if (!curve || curve.cubic?.points.some((v) => v < 0 || v > 1)) return null;
-  if (short) curve.cubic.reasons.push('sparse-leg');
+  const curve = materialize(
+    run!,
+    rows,
+    begin,
+    { ms: estimatedMs, px: after.px },
+    tolerance,
+    estimate.stationary,
+  );
+  if (!curve || (curve as Partial<CubicPart>).cubic?.points.some((v) => v < 0 || v > 1)) return null;
+  if (short) (curve as CubicPart).cubic.reasons.push('sparse-leg');
   return { curve, entryBracket: { before, after, estimatedMs, reducedMs }, departureBracket };
 }
 
 // Check a measured near-level endpoint independently by withholding it
 // from the moving leg. Never extrapolate into the adjoining flat interval.
-export function nearLevelCubic(rows, start, end, tolerance, leading, trailing) {
+export function nearLevelCubic(
+  rows: readonly Row[],
+  start: number,
+  end: number,
+  tolerance: number,
+  leading: boolean,
+  trailing: boolean,
+): Exclude<CubicFit, Insufficient> | null {
   if (end - start < 8 || end - start > 191) return null;
   const fit = fitCubic(rows.slice(start, end + 1));
-  if (fit.status !== 'approximation' || fit.maxErrorPx > tolerance ||
-      fit.points.some((v) => v < 0 || v > 1)) return null;
-  function predicts(run, edge, from) {
+  if (
+    fit.status !== 'approximation' ||
+    fit.maxErrorPx > tolerance ||
+    fit.points.some((v: number) => v < 0 || v > 1)
+  )
+    return null;
+  function predicts(run: Run | null, edge: number, from: number) {
     if (!run?.points) return false;
     const { ms, px } = rows[edge];
-    return Math.abs(continuation(run, rows[from].ms, ms)?.(ms) - px) <= tolerance;
+    return Math.abs(continuation(run, rows[from].ms, ms)?.(ms)! - px) <= tolerance;
   }
   if (leading && !predicts(sourceRun(rows, start + 1, end, tolerance), start, start + 1)) return null;
   if (trailing && !predicts(sourceRun(rows, start, end - 1, tolerance), end, end - 1)) return null;
@@ -418,13 +493,17 @@ export function nearLevelCubic(rows, start, end, tolerance, leading, trailing) {
 // A delayed movement can lose the reading at departure. Fit the moving
 // leg twice, omitting its first reading on the second pass. Keep the
 // measured endpoint and require a repeated level beyond each split.
-export function estimateDepartureLeg(rows, part, range, maxErrorPx) {
+export function estimateDepartureLeg(rows: readonly Row[], part: Part, range: Range, maxErrorPx: number) {
   const { startIndex, endIndex } = range;
-  const first = rows[startIndex], last = rows[endIndex];
+  const first = rows[startIndex],
+    last = rows[endIndex];
   if (
-    endIndex - startIndex < 10 || endIndex - startIndex >= 192 ||
-    part.startMs !== first.ms || rows[startIndex - 1]?.px !== first.px ||
-    rows[endIndex + 1]?.px !== last.px || first.px === last.px
+    endIndex - startIndex < 10 ||
+    endIndex - startIndex >= 192 ||
+    part.startMs !== first.ms ||
+    rows[startIndex - 1]?.px !== first.px ||
+    rows[endIndex + 1]?.px !== last.px ||
+    first.px === last.px
   )
     return null;
   const tolerance = legTolerance(Math.abs(last.px - first.px), maxErrorPx);
@@ -441,7 +520,9 @@ export function estimateDepartureLeg(rows, part, range, maxErrorPx) {
     const reduced = departure(sourceRun(rows, begin + 1, endIndex, tolerance), first.px);
     const after = rows[begin];
     if (
-      !estimate || !reduced || !(first.ms < estimate.ms && estimate.ms < after.ms) ||
+      !estimate ||
+      !reduced ||
+      !(first.ms < estimate.ms && estimate.ms < after.ms) ||
       !(first.ms < reduced.ms && reduced.ms < after.ms) ||
       Math.abs(estimate.ms - reduced.ms) > (last.ms - estimate.ms) / 100
     )
@@ -459,7 +540,13 @@ export function estimateDepartureLeg(rows, part, range, maxErrorPx) {
 // A source time alone gives no position. Extend the observed curve
 // toward two matching samples on the adjoining plateau. A missing
 // departure uses the same continuation in the reverse direction.
-export function approachHold(rows, part, range, maxErrorPx, { leading, trailing }) {
+export function approachHold(
+  rows: readonly Row[],
+  part: Part,
+  range: Range,
+  maxErrorPx: number,
+  { leading, trailing }: { leading?: number; trailing?: number },
+) {
   const { startIndex, endIndex } = range;
   const start = leading === undefined ? startIndex : startIndex + 1;
   const end = trailing === undefined ? endIndex : endIndex - 1;
@@ -471,14 +558,17 @@ export function approachHold(rows, part, range, maxErrorPx, { leading, trailing 
   if (!run?.points) return null;
   // When both markers are absent, the same interior fit must predict
   // each plateau independently before either level constrains the refit.
-  const estimates = [];
-  for (const [ms, atStart] of [[leading, true], [trailing, false]]) {
+  const estimates: SourceEstimate[] = [];
+  for (const [ms, atStart] of [
+    [leading, true],
+    [trailing, false],
+  ] as const) {
     if (ms === undefined) continue;
     const level = rows[atStart ? startIndex : endIndex].px;
     const right = atStart ? start : endIndex;
     if (!(rows[right - 1].ms < ms && ms < rows[right].ms)) return null;
     const from = atStart ? run.first.ms : run.last.ms;
-    const px = continuation(run, from, ms)?.(ms);
+    const px = continuation(run, from, ms)?.(ms)!;
     if (!(Math.abs(px - level) <= 4 * tolerance)) return null;
     estimates.push({
       ms,
@@ -490,17 +580,21 @@ export function approachHold(rows, part, range, maxErrorPx, { leading, trailing 
     });
   }
   const begin = leading === undefined ? { ms: part.startMs, px: part.fromPx } : estimates[0];
-  const finish = trailing === undefined ? rows[endIndex] : estimates.at(-1);
+  const finish = trailing === undefined ? rows[endIndex] : estimates.at(-1)!;
   const curve = materialize(run, rows, begin, finish, tolerance);
   if (curve?.selected !== 'cubic' || curve.cubic.points.some((v) => v < 0 || v > 1)) return null;
   return { curve, estimates };
 }
 
-export function sourceLegs(rows, base, times) {
+export function sourceLegs(
+  rows: readonly Row[],
+  base: Base,
+  times: readonly number[],
+): (Segmented & { estimates: SourceEstimate[] }) | null {
   if (base.pixelStep || !base.maxErrorPx || !times.length || times.length > 128) return null;
   const tolerance = Math.min(0.002, base.maxErrorPx / 8);
-  const clock = [rows[0].ms, ...times, rows.at(-1).ms];
-  const runs = [];
+  const clock = [rows[0].ms, ...times, rows.at(-1)!.ms];
+  const runs: Run[] = [];
   let start = 0;
   for (const ms of clock.slice(1)) {
     let end = start;
@@ -512,7 +606,7 @@ export function sourceLegs(rows, base, times) {
   }
   if (!runs.some((run) => run.dy)) return null;
   const knots = [rows[0]],
-    estimates = [];
+    estimates: SourceEstimate[] = [];
   for (let i = 1; i < runs.length; i++) {
     const left = runs[i - 1],
       right = runs[i],
@@ -524,20 +618,20 @@ export function sourceLegs(rows, base, times) {
     if (ms - left.last.ms > left.dt * 0.4 || right.first.ms - ms > right.dt * 0.4) return null;
     const a = continuation(left, left.last.ms, ms)?.(ms);
     const b = continuation(right, right.first.ms, ms)?.(ms);
-    if (!(Math.abs(a - b) <= tolerance * 4)) return null;
-    const px = !left.dy ? a : !right.dy ? b : a + (b - a) / 2;
+    if (!(Math.abs(a! - b!) <= tolerance * 4)) return null;
+    const px = !left.dy ? a! : !right.dy ? b! : a! + (b! - a!) / 2;
     estimates.push({
       ms,
       px,
       beforeMs: left.last.ms,
       afterMs: right.first.ms,
-      fromLeftPx: a,
-      fromRightPx: b,
+      fromLeftPx: a!,
+      fromRightPx: b!,
     });
     knots.push({ ms, px });
   }
-  knots.push(rows.at(-1));
-  const parts = runs.map((run, i) => materialize(run, rows, knots[i], knots[i + 1], tolerance));
+  knots.push(rows.at(-1)!);
+  const parts = runs.map((run, i) => materialize(run, rows, knots[i], knots[i + 1], tolerance)) as Part[];
   if (!estimates.length || !parts.every(Boolean)) return null;
   return {
     status: 'segmented',
@@ -548,19 +642,19 @@ export function sourceLegs(rows, base, times) {
   };
 }
 
-export function legTolerance(travel, maxErrorPx) {
+export function legTolerance(travel: number, maxErrorPx: number) {
   return Math.min(0.002, travel * 1e-5, maxErrorPx / 8);
 }
 
-export function estimateLegs(rows, base) {
+export function estimateLegs(rows: readonly Row[], base: Base): Segmented | null {
   if (base.pixelStep || !base.maxErrorPx || rows.length < 16 || rows.length > 192) return null;
   const values = rows.map((r) => r.px),
     travel = Math.max(...values) - Math.min(...values);
   if (!Number.isFinite(travel) || travel < 1) return null;
   const tolerance = legTolerance(travel, base.maxErrorPx);
-  const runs = [];
+  const runs: Run[] = [];
   let movements = 0;
-  for (let i = 0; i < rows.length; ) {
+  for (let i = 0; i < rows.length;) {
     if (runs.length === 12) return null;
     const run = longest(rows, i, tolerance);
     if (!run) return null;
@@ -573,20 +667,19 @@ export function estimateLegs(rows, base) {
   // A series of short straight ramps can look like a staircase at a
   // coarse cadence. Require four collinear positions on each ramp and
   // repeated stationary observations separating every pair of ramps.
-  if (!runs.some((r) => r.points) && (
-    movements < 3 || runs.some((r, i) => i && !!runs[i - 1].dy === !!r.dy)
-  )) return null;
+  if (!runs.some((r) => r.points) && (movements < 3 || runs.some((r, i) => i && !!runs[i - 1].dy === !!r.dy)))
+    return null;
   const knots = [rows[0]];
-  const turns = new Set();
-  const reasons = new Set(['estimated-keyframes', 'independent-leg-easing']);
+  const turns = new Set<Run>();
+  const reasons = new Set<string>(['estimated-keyframes', 'independent-leg-easing']);
   const context = { rows, tolerance, reasons, turns, maxErrorPx: base.maxErrorPx };
   for (let i = 1; i < runs.length; i++) {
     const knot = crossing(runs[i - 1], runs[i], context);
     if (!knot) return null;
     knots.push(knot);
   }
-  knots.push(rows.at(-1));
-  const parts = runs.map((r, i) => materialize(r, rows, knots[i], knots[i + 1], tolerance));
+  knots.push(rows.at(-1)!);
+  const parts = runs.map((r, i) => materialize(r, rows, knots[i], knots[i + 1], tolerance)) as Part[];
   if (!parts.every(Boolean)) return null;
   // A cubic's vertical derivative has Bernstein coefficients b, d-b,
   // 1-d up to a positive factor. Require it to be nonnegative on [0,1].
@@ -594,8 +687,8 @@ export function estimateLegs(rows, base) {
     if (!turns.has(run)) continue;
     const part = parts[i];
     if (Math.sign(part.toPx - part.fromPx) !== Math.sign(run.dy)) return null;
-    if (part.cubic) {
-      const [, b, , d] = part.cubic.points;
+    if ((part as Partial<CubicPart>).cubic) {
+      const [, b, , d] = (part as CubicPart).cubic.points;
       if (b < 0 || d > 1 || d - b < -Math.sqrt(b * (1 - d))) return null;
     }
   }

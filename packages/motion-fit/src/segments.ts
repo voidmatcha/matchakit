@@ -1,12 +1,13 @@
+import type { Insufficient, Sample, Split } from './types.js';
 import { validSubjects } from './subject.js';
 import { validClock } from './readback.js';
 
 // Segment observed direction changes and sustained internal holds only.
 // Shared boundary samples preserve every observed timestamp and idle interval.
-const refuse = (reason) => ({ status: 'insufficient', reason });
+const refuse = (reason: string): Insufficient => ({ status: 'insufficient', reason });
 
-function turns(rows, threshold) {
-  const extrema = [];
+function turns(rows: readonly Sample[], threshold: number) {
+  const extrema: number[] = [];
   let direction = 0,
     extreme = 0;
   for (let i = 1; i < rows.length; i++) {
@@ -29,7 +30,7 @@ function turns(rows, threshold) {
 
 // Declining alternating excursions at a roughly repeated cadence are already
 // explained by a damped oscillator. Preserve that evidence for spring fitting.
-function decays(rows, extrema) {
+function decays(rows: readonly Sample[], extrema: number[]) {
   if (extrema.length < 3) return false;
   const chain = [0, ...extrema];
   const excursions = extrema.map((index, i) => Math.abs(rows[index].px - rows[chain[i]].px));
@@ -37,19 +38,19 @@ function decays(rows, extrema) {
   const shrinking = excursions.slice(1).filter((value, i) => value < excursions[i] * 0.95).length;
   return (
     shrinking >= 2 &&
-    excursions.at(-1) < excursions[0] * 0.75 &&
+    excursions.at(-1)! < excursions[0] * 0.75 &&
     excursions.slice(1).every((value, i) => value <= excursions[i] * 1.1) &&
     Math.max(...gaps) <= Math.min(...gaps) * 1.8
   );
 }
 
 /** Find inclusive, overlapping-at-boundary ranges without fitting a time shift. */
-export function splitMotion(rows, { pixelStep = 0 } = {}) {
+export function splitMotion(rows: readonly Sample[], { pixelStep = 0 }: { pixelStep?: number } = {}): Split {
   if (!Number.isFinite(pixelStep) || pixelStep < 0) return refuse('invalid-pixel-step');
   if (!Array.isArray(rows) || rows.length < 7 || rows.length > 4096) return refuse('sample-count');
   let minimum = Infinity,
     maximum = -Infinity;
-  const gaps = [];
+  const gaps: number[] = [];
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (!row || !Number.isFinite(row.ms) || row.ms < 0 || !Number.isFinite(row.px))
@@ -63,7 +64,7 @@ export function splitMotion(rows, { pixelStep = 0 } = {}) {
   }
   if (!validSubjects(rows)) return refuse('invalid-subject');
   if (!validClock(rows)) return refuse('invalid-clock');
-  const duration = rows.at(-1).ms - rows[0].ms,
+  const duration = rows.at(-1)!.ms - rows[0].ms,
     travel = maximum - minimum;
   if (!Number.isFinite(duration) || !Number.isFinite(travel)) return refuse('invalid-range');
   const resolution = 32 * Number.EPSILON * Math.max(1, Math.abs(minimum), Math.abs(maximum));
@@ -73,7 +74,7 @@ export function splitMotion(rows, { pixelStep = 0 } = {}) {
   if (decays(rows, fineTurns)) return refuse('decaying-oscillation');
 
   const cuts = new Set([0, rows.length - 1]);
-  const reasons = new Set();
+  const reasons = new Set<string>();
   const reversal = turns(rows, Math.max(8 * noise, travel * 0.08));
   let prior = 0;
   for (const index of reversal) {

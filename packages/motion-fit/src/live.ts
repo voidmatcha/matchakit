@@ -1,11 +1,26 @@
+import type {
+  FrameDecay,
+  FrameObservation,
+  InterruptedInput,
+  Playback,
+  PlaybackCoverage,
+  PointerInput,
+  Sample,
+} from './types.js';
 import { samplePlayback } from './playback.js';
 import { checkKeys } from './probe.js';
 import { readTrack } from './track.js';
 
 const fields = new Set(['ms', 'px', 'animationMs', 'subjectKey', 'gapBefore', 'reason']);
-const summary = () => ({ count: 0, maxErrorPx: null, worstIndex: null, missing: [], outside: [] });
+const summary = (): PlaybackCoverage => ({
+  count: 0,
+  maxErrorPx: null,
+  worstIndex: null,
+  missing: [],
+  outside: [],
+});
 
-function measure(plan, clock, ms, px, index) {
+function measure(plan: Playback, clock: PlaybackCoverage, ms: number | null, px: number, index: number) {
   if (ms === null) {
     clock.missing.push(index);
     return null;
@@ -26,13 +41,28 @@ function measure(plan, clock, ms, px, index) {
 
 // Compare a fixed plan to the very same positions on two recorded clocks.
 // Never fit an offset, extrapolate missing frames or choose a better clock.
-export function inspectPlaybackClocks(plan, frames) {
+/** One forward animation. Both clocks use elapsed milliseconds from their own zero. */
+export function inspectPlaybackClocks(
+  plan: Playback,
+  frames: readonly (Omit<Sample, 'readbackMs' | 'resolutionMs'> & { animationMs: number | null })[],
+): {
+  diagnosticOnly: true;
+  acceptanceEligible: false;
+  sampleCount: number;
+  input: PlaybackCoverage;
+  animation: PlaybackCoverage;
+  paired: { count: number; inputMaxErrorPx: number | null; animationMaxErrorPx: number | null };
+} {
   if (!Array.isArray(frames)) throw new TypeError('Expected live frames');
   const { samples } = readTrack(frames);
   samplePlayback(plan, 0); // Validate the plan even if no time falls inside it.
   const input = summary(),
     animation = summary();
-  const paired = { count: 0, inputMaxErrorPx: null, animationMaxErrorPx: null };
+  const paired: { count: number; inputMaxErrorPx: number | null; animationMaxErrorPx: number | null } = {
+    count: 0,
+    inputMaxErrorPx: null,
+    animationMaxErrorPx: null,
+  };
   let previous = -Infinity;
   for (const [i, { ms, px }] of samples.entries()) {
     checkKeys(frames[i], fields, 'live frame');
@@ -62,9 +92,13 @@ export function inspectPlaybackClocks(plan, frames) {
 
 // A fixed fraction of the remaining distance per update produces an exponential
 // in update number. Wall-clock jitter must never move these measured updates.
-export function fitFrameDecay(input) {
-  const base = { diagnosticOnly: true, acceptanceEligible: false };
-  const refuse = (reason) => Object.freeze({ ...base, status: 'refused', reason });
+/** Estimate one exponential on the observed update clock. Never derive frame from elapsed time. */
+export function fitFrameDecay(input: readonly (Sample & { frame: number })[]): FrameDecay {
+  const base: { diagnosticOnly: true; acceptanceEligible: false } = {
+    diagnosticOnly: true,
+    acceptanceEligible: false,
+  };
+  const refuse = (reason: string): FrameDecay => Object.freeze({ ...base, status: 'refused', reason });
   if (!Array.isArray(input) || input.length < 8 || input.length > 256) return refuse('sample-count');
   const rows = Array.from(input, (r) => ({
     ms: r?.ms,
@@ -78,7 +112,7 @@ export function fitFrameDecay(input) {
   }));
   readTrack(rows);
   const first = rows[0],
-    last = rows.at(-1);
+    last = rows.at(-1)!;
   if (
     rows.some(
       ({ frame }, i) => !Number.isSafeInteger(frame) || frame < 0 || (i && frame <= rows[i - 1].frame),
@@ -95,11 +129,11 @@ export function fitFrameDecay(input) {
   // Match its sum to the normalized observations. Include actual skipped
   // update counts and never use an inferred frame rate or external test row.
   const x = rows.map((r) => (r.frame - first.frame) / length);
-  const shape = (u, k) => Math.expm1(-k * u) / Math.expm1(-k);
-  const solve = (skip) => {
+  const shape = (u: number, k: number) => Math.expm1(-k * u) / Math.expm1(-k);
+  const solve = (skip: number) => {
     let lo = 0,
       hi = 32;
-    const residual = (k) => {
+    const residual = (k: number) => {
       let sum = 0;
       for (let i = 1; i < rows.length - 1; i++) if (i !== skip) sum += (k ? shape(x[i], k) : x[i]) - y[i];
       return sum;
@@ -117,7 +151,7 @@ export function fitFrameDecay(input) {
   const retention = Math.exp(-k / length);
   const targetPx = first.px + distance / -Math.expm1(-k);
   if (!(retention < 1) || !Number.isFinite(targetPx)) return refuse('unsafe-numerics');
-  const sampleFrame = (frame) => {
+  const sampleFrame = (frame: number) => {
     if (!Number.isSafeInteger(frame) || frame < first.frame || frame > last.frame) return null;
     if (frame === first.frame) return first.px;
     if (frame === last.frame) return last.px;
@@ -130,7 +164,7 @@ export function fitFrameDecay(input) {
     if (!estimate) return refuse('decay-unresolved');
     const withheld = first.px + distance * shape(x[i], estimate);
     cvErrorPx = Math.max(cvErrorPx, Math.abs(withheld - rows[i].px));
-    maxErrorPx = Math.max(maxErrorPx, Math.abs(sampleFrame(rows[i].frame) - rows[i].px));
+    maxErrorPx = Math.max(maxErrorPx, Math.abs(sampleFrame(rows[i].frame)! - rows[i].px));
     if (!(Math.max(cvErrorPx, maxErrorPx) <= 0.05)) return refuse('unstable-frame-decay');
   }
   return Object.freeze({
@@ -153,7 +187,36 @@ export function fitFrameDecay(input) {
 
 // Keep the native input, previous display tick, per-frame clock and actual
 // read interval separate. This probe must serialize into an isolated page.
-export function observeInputFrames(type, read, count = 60, timeoutMs = 15000, signal) {
+/** Keys stay bound to one node. An input key marked allowLoss can disappear permanently. */
+export function observeInputFrames(
+  type: 'wheel' | PointerInput,
+  read: () => readonly {
+    key: string;
+    node: { readonly isConnected: boolean };
+    value: number;
+    allowLoss?: boolean;
+  }[],
+  count = 60,
+  timeoutMs = 15000,
+  signal?: {
+    readonly aborted: boolean;
+    addEventListener(type: 'abort', listener: () => void, options: { once: boolean }): void;
+    removeEventListener(type: 'abort', listener: () => void): void;
+  },
+): Promise<{
+  diagnosticOnly: true;
+  acceptanceEligible: false;
+  previousRafMs: number | null;
+  eventMs: number;
+  inputMs: number;
+  action: { clientX: number; clientY: number; targetKeys: string[] } & (
+    | { type: 'wheel'; deltaMode: number; deltaX: number; deltaY: number }
+    | { type: PointerInput; button: number; pointerType: string }
+  );
+  input: Omit<FrameObservation, 'rafMs'> & { rafMs: null };
+  frames: FrameObservation[];
+  lostKeys?: { key: string; frame: number }[];
+}> {
   if (
     !['wheel', 'pointermove', 'pointerdown', 'pointerup'].includes(type) ||
     !Number.isInteger(count) ||
@@ -166,21 +229,24 @@ export function observeInputFrames(type, read, count = 60, timeoutMs = 15000, si
   )
     throw new TypeError('Expected an input type, reader, frame count and finite timeout');
   return new Promise((resolve, reject) => {
-    const nodes = new Map(),
-      optional = new Set(),
-      lostKeys = [],
-      frames = [];
-    let previousRafMs = null,
-      request,
-      input,
-      inputMs,
-      eventMs,
-      action;
-    const fail = (error) => {
+    const nodes = new Map<string, { readonly isConnected: boolean }>(),
+      optional = new Set<string>(),
+      lostKeys: { key: string; frame: number }[] = [],
+      frames: FrameObservation[] = [];
+    let previousRafMs: number | null = null,
+      request: number,
+      input: NonNullable<InterruptedInput['input']>,
+      inputMs: number,
+      eventMs: number,
+      action: NonNullable<InterruptedInput['action']>;
+    const fail = (error: unknown) => {
       clear();
       // Never resolve a truncated run. Save only finished reads, without
       // retaining page nodes or treating the failed tick as an observation.
-      const failure = new Error(error instanceof Error ? error.message : String(error), { cause: error });
+      const failure: Error & { partial?: InterruptedInput } = new Error(
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      );
       failure.partial = {
         status: 'incomplete',
         diagnosticOnly: true,
@@ -204,7 +270,7 @@ export function observeInputFrames(type, read, count = 60, timeoutMs = 15000, si
       window.removeEventListener(type, start, true);
       signal?.removeEventListener('abort', abort);
     }
-    function take(frame, rafMs) {
+    function take<T extends number | null>(frame: number, rafMs: T) {
       const ms = performance.now();
       const values = read();
       if (
@@ -214,7 +280,7 @@ export function observeInputFrames(type, read, count = 60, timeoutMs = 15000, si
         (frame && values.length !== nodes.size && !optional.size)
       )
         throw new Error('Missing or changed subjects');
-      const px = Object.create(null);
+      const px: Record<string, number> = Object.create(null);
       for (const { node, key, value, allowLoss } of values) {
         if (
           !node?.isConnected ||
@@ -241,19 +307,22 @@ export function observeInputFrames(type, read, count = 60, timeoutMs = 15000, si
       }
       return { frame, rafMs, ms, endMs: performance.now(), px };
     }
-    function tick(rafMs) {
+    function tick(rafMs: number) {
       try {
         const prior = frames.at(-1)?.rafMs ?? previousRafMs;
         // Waiting callbacks are not position samples. Repeated timestamps
         // before dispatch leave the same anchor. After dispatch every tick
         // must move forward, including the first update after the anchor.
-        if (!Number.isFinite(rafMs) || rafMs < 0 ||
-            (prior !== null && (rafMs < prior || (input && rafMs === prior))))
+        if (
+          !Number.isFinite(rafMs) ||
+          rafMs < 0 ||
+          (prior !== null && (rafMs < prior || (input && rafMs === prior)))
+        )
           throw new Error('Indistinct display clock');
         if (!input) previousRafMs = rafMs;
         else {
           const row = take(frames.length + 1, rafMs);
-          if (frames.length && row.ms <= frames.at(-1).ms) throw new Error('Indistinct read clock');
+          if (frames.length && row.ms <= frames.at(-1)!.ms) throw new Error('Indistinct read clock');
           frames.push(row);
           if (frames.length === count) {
             clear();
@@ -276,7 +345,7 @@ export function observeInputFrames(type, read, count = 60, timeoutMs = 15000, si
         fail(error);
       }
     }
-    function start(event) {
+    function start(event: Event) {
       if (!event.isTrusted) return;
       if (input) {
         fail(new Error('Second trusted input during capture'));
@@ -287,13 +356,30 @@ export function observeInputFrames(type, read, count = 60, timeoutMs = 15000, si
       try {
         if (!Number.isFinite(eventMs) || eventMs < 0 || eventMs > inputMs)
           throw new Error('Invalid event clock');
-        const pointer = { type, clientX: event.clientX, clientY: event.clientY, targetKeys: [] };
-        action =
+        const pointer: { type: typeof type; clientX: number; clientY: number; targetKeys: string[] } = {
+          type,
+          clientX: (event as MouseEvent).clientX,
+          clientY: (event as MouseEvent).clientY,
+          targetKeys: [],
+        };
+        action = (
           type === 'wheel'
-            ? { ...pointer, deltaMode: event.deltaMode, deltaX: event.deltaX, deltaY: event.deltaY }
-            : { ...pointer, button: event.button, pointerType: event.pointerType };
+            ? {
+                ...pointer,
+                deltaMode: (event as WheelEvent).deltaMode,
+                deltaX: (event as WheelEvent).deltaX,
+                deltaY: (event as WheelEvent).deltaY,
+              }
+            : {
+                ...pointer,
+                button: (event as PointerEvent).button,
+                pointerType: (event as PointerEvent).pointerType,
+              }
+        ) as typeof action;
         input = take(0, null);
-        action.targetKeys = [...nodes].filter(([, node]) => node === event.target).map(([key]) => key);
+        action.targetKeys = [...nodes]
+          .filter(([, node]) => node === (event.target as Node | null))
+          .map(([key]) => key);
       } catch (error) {
         fail(error);
       }
@@ -307,7 +393,21 @@ export function observeInputFrames(type, read, count = 60, timeoutMs = 15000, si
 
 // Project positions from an independently established update rule. The
 // projection has no access to subsequent measured positions or read times.
-export function projectFrameDecay(rafTimesMs, options) {
+/** Project the unrounded state using an independently known controller and display timestamps. */
+export function projectFrameDecay(
+  rafTimesMs: readonly number[],
+  options: {
+    startPx: number;
+    targetPx: number;
+    fraction: number;
+    snapPx?: number;
+    clock: 'per-frame' | { previousRafMs: number; intervalMs: number; maxDeltaMs: number };
+  },
+): {
+  readonly diagnosticOnly: true;
+  readonly acceptanceEligible: false;
+  readonly positions: readonly number[];
+} {
   checkKeys(options, new Set(['startPx', 'targetPx', 'fraction', 'snapPx', 'clock']), 'decay');
   const { startPx, targetPx, fraction, snapPx = 0, clock } = options;
   if (
@@ -323,8 +423,8 @@ export function projectFrameDecay(rafTimesMs, options) {
   if (!Array.isArray(rafTimesMs) || !rafTimesMs.length || rafTimesMs.length > 4096)
     throw new RangeError('Expected 1 to 4096 RAF timestamps');
   let previous = -1,
-    interval,
-    cap;
+    interval: number,
+    cap: number;
   if (clock !== 'per-frame') {
     checkKeys(clock, new Set(['previousRafMs', 'intervalMs', 'maxDeltaMs']), 'elapsed clock');
     previous = clock.previousRafMs;
@@ -363,37 +463,72 @@ export function projectFrameDecay(rafTimesMs, options) {
 
 // Self-contained for an isolated browser realm. Read only the local effect
 // clock. A percentage on a scroll timeline need not span 100 percent.
-export function readEffectClock(animation) {
-  const missing = (reason) => ({ status: 'unmeasured', reason, fraction: null });
+/** Read the local, uneased fraction for one normal iteration. Does not sample geometry. */
+export function readEffectClock(
+  animation: {
+    readonly currentTime: unknown;
+    readonly effect: { getComputedTiming(): unknown } | null;
+  } | null,
+):
+  | { status: 'unmeasured'; fraction: null; reason: string }
+  | {
+      status: 'measured';
+      unit: 'ms' | 'percent';
+      time: number;
+      delay: number;
+      duration: number;
+      phase: 'before' | 'active' | 'after';
+      fraction: number;
+    } {
+  // A clock value is a number in ms or a typed CSS numeric value.
+  type ClockValue = number | { unit: string; value: number } | null | undefined;
+  const missing = (reason: string) => ({ status: 'unmeasured' as const, reason, fraction: null });
   const effect = animation?.effect;
   if (typeof effect?.getComputedTiming !== 'function') return missing('missing effect');
   try {
-    const timing = effect.getComputedTiming();
-    const current = animation.currentTime;
+    const timing = effect.getComputedTiming() as {
+      delay?: ClockValue;
+      duration?: ClockValue;
+      endDelay?: ClockValue;
+      iterations?: number;
+      iterationStart?: number;
+      direction?: string;
+      fill?: string;
+    };
+    const current = animation!.currentTime as ClockValue;
     const unit = typeof current === 'number' ? 'ms' : current?.unit;
     if (unit !== 'ms' && unit !== 'percent') return missing('missing clock');
-    const number = (value) => {
+    const number = (value: ClockValue) => {
       if (typeof value === 'number') return unit === 'ms' || value === 0 ? value : null;
       return value?.unit === unit ? value.value : null;
     };
-    const time = number(current), delay = number(timing.delay), duration = number(timing.duration);
-    if (![time, delay, duration].every(Number.isFinite) || duration <= 0)
+    const time = number(current),
+      delay = number(timing.delay),
+      duration = number(timing.duration);
+    if (![time, delay, duration].every(Number.isFinite) || duration! <= 0)
       return missing('incompatible clock or duration');
     if (timing.iterations !== 1 || timing.iterationStart !== 0 || timing.direction !== 'normal')
       return missing('complex iteration');
     // A negative end delay truncates the active interval. Reject unusual
     // end delays instead of reporting a phase with the wrong boundary.
     if (number(timing.endDelay) !== 0) return missing('unsupported end delay');
-    const position = (time - delay) / duration;
+    const position = (time! - delay!) / duration!;
     if (!Number.isFinite(position)) return missing('invalid clock ratio');
-    if ((position < 0 && !['backwards', 'both'].includes(timing.fill)) ||
-        (position >= 1 && !['forwards', 'both'].includes(timing.fill)))
+    if (
+      (position < 0 && !['backwards', 'both'].includes(timing.fill!)) ||
+      (position >= 1 && !['forwards', 'both'].includes(timing.fill!))
+    )
       return missing('inactive effect');
+    // The finite check above rules out a null time, delay or duration.
     return {
-      status: 'measured', unit, time, delay, duration,
+      status: 'measured' as const,
+      unit,
+      time,
+      delay,
+      duration,
       phase: position < 0 ? 'before' : position >= 1 ? 'after' : 'active',
       fraction: Math.max(0, Math.min(1, position)),
-    };
+    } as Extract<ReturnType<typeof readEffectClock>, { status: 'measured' }>;
   } catch {
     return missing('effect read failed');
   }

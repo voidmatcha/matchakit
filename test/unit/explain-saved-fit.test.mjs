@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fitMotion, explainFit } from '../../packages/motion-fit/src/index.js';
+import { fitMotion, explainFit } from '../../packages/motion-fit/dist/module/index.js';
 test('saved fit with removed or malformed selected model cannot report supported observations', () => {
   const data = Array.from({ length: 21 }, (_, i) => ({
     ms: i * 20,

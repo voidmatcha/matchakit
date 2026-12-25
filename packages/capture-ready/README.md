@@ -43,6 +43,10 @@ Call `recordCard(page)` from your existing Playwright test after navigation. For
 
 The library supports Node 20 or newer, ESM and CommonJS with TypeScript declarations. Bundlers using the `browser` or `module` condition can include just the timing helper. Standard Node import and require share one runtime. All results have `diagnosticOnly: true` and `acceptanceEligible: false`.
 
+## Changelog
+
+[Changes in each version](https://github.com/voidmatcha/matchakit/blob/main/packages/capture-ready/CHANGELOG.md)
+
 ## License
 
 [Apache-2.0](LICENSE.txt)

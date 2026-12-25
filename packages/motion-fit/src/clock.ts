@@ -1,11 +1,13 @@
+import type { KeyframeTiming, SourceClock } from './types.js';
 import { checkKeys, keyframeTimes } from './probe.js';
 import { jumpResolutionMs } from './steps.js';
 import { clockTolerance } from './schedule.js';
 
 const fields = new Set(['delayMs', 'durationMs', 'offsets', 'progress', 'activation', 'completion']);
 const intervalFields = new Set(['beforeMs', 'afterMs', 'progress']);
-const unit = (value) => Number.isFinite(value) && value >= 0 && value <= 1;
-function timesFor({ delayMs, durationMs, offsets }) {
+const unit = (value: unknown): value is number =>
+  Number.isFinite(value) && (value as number) >= 0 && (value as number) <= 1;
+function timesFor({ delayMs, durationMs, offsets }: Pick<SourceClock, 'delayMs' | 'durationMs' | 'offsets'>) {
   if (
     !Number.isFinite(delayMs) ||
     delayMs < 0 ||
@@ -25,7 +27,10 @@ function timesFor({ delayMs, durationMs, offsets }) {
 
 // Record only timing information from an isolated forward linear timebase.
 // Never seek the position target or use the adaptive observation schedule.
-export async function probeKeyframeClock(item, progressAt) {
+export async function probeKeyframeClock(
+  item: KeyframeTiming,
+  progressAt: (ms: number) => number | null | Promise<number | null>,
+): Promise<SourceClock> {
   const t = item?.timing;
   if (
     t?.direction !== 'normal' ||
@@ -35,17 +40,24 @@ export async function probeKeyframeClock(item, progressAt) {
     keyframeTimes([item]).length !== item.keyframes.length
   )
     throw new TypeError('Expected one normal linear iteration and a progress reader');
-  const clock = {
-    delayMs: t.delay,
-    durationMs: t.duration,
-    offsets: Array.from(item.keyframes, (k) => k.computedOffset),
+  const clock: {
+    delayMs: number;
+    durationMs: number;
+    offsets: number[];
+    progress: number[];
+    activation?: SourceClock['activation'];
+    completion?: SourceClock['completion'];
+  } = {
+    delayMs: t.delay as number,
+    durationMs: t.duration as number,
+    offsets: Array.from(item.keyframes, (k) => k.computedOffset!),
     progress: [],
   };
   const times = timesFor(clock);
   // Boundary searches can revisit a marker or cross an earlier probe.
   // Check all readings, including those omitted from the final bracket.
-  const observed = new Map();
-  async function read(ms) {
+  const observed = new Map<number, number>();
+  async function read(ms: number) {
     const progress = await progressAt(ms);
     if (!unit(progress)) throw new RangeError('Invalid source clock progress');
     for (const [time, value] of observed) {
@@ -76,7 +88,7 @@ export async function probeKeyframeClock(item, progressAt) {
     }
   }
   if (clock.progress.at(-1) === 1) {
-    const completion = await probeCompletion(times.at(-2), times.at(-1), read);
+    const completion = await probeCompletion(times.at(-2)!, times.at(-1)!, read);
     if (completion) clock.completion = completion;
   }
   return readSourceClock(clock).clock;
@@ -85,7 +97,7 @@ export async function probeKeyframeClock(item, progressAt) {
 // A renderer may complete an iteration before its nominal end. Seek
 // the first representable completed time on the isolated clock. Avoid
 // probing short legs whose two boundary windows can overlap.
-async function probeCompletion(start, end, progressAt) {
+async function probeCompletion(start: number, end: number, progressAt: (ms: number) => Promise<number>) {
   let beforeMs = end - jumpResolutionMs,
     afterMs = end - clockTolerance(end);
   if (beforeMs <= start || beforeMs >= afterMs) return;
@@ -108,7 +120,7 @@ async function probeCompletion(start, end, progressAt) {
 
 // Recheck serialized evidence and snapshot it before any async position
 // reads. A progress ratio cannot contribute a position to the fit.
-export function readSourceClock(input, end, start) {
+export function readSourceClock(input: SourceClock, end?: number, start?: number) {
   checkKeys(input, fields, 'source clock');
   const times = timesFor(input);
   const { delayMs, durationMs, offsets, progress, activation } = input;
@@ -123,27 +135,25 @@ export function readSourceClock(input, end, start) {
     )
   )
     throw new RangeError('Source progress must match its ordered keyframe offsets');
-  const clock = { delayMs, durationMs, offsets: [...offsets], progress: [...progress] };
+  const clock: SourceClock = { delayMs, durationMs, offsets: [...offsets], progress: [...progress] };
   if (activation !== undefined) {
     checkKeys(activation, intervalFields, 'activation');
     const { beforeMs, afterMs, progress: p } = activation;
-    if (
-      !(
-        delayMs > 0 &&
-        progress[0] === 0 &&
-        Number.isFinite(beforeMs) &&
-        Number.isFinite(afterMs) &&
-        beforeMs > delayMs &&
-        beforeMs < afterMs &&
-        afterMs <= times[1] &&
-        afterMs <= delayMs + jumpResolutionMs &&
-        afterMs - beforeMs <= clockTolerance(afterMs) &&
-        unit(p) &&
-        p > 0 &&
-        (afterMs === times[1] ? p === progress[1] : p <= progress[1]) &&
-        Math.abs(delayMs + durationMs * p - afterMs) <= clockTolerance(afterMs)
-      )
-    )
+    if (!(
+      delayMs > 0 &&
+      progress[0] === 0 &&
+      Number.isFinite(beforeMs) &&
+      Number.isFinite(afterMs) &&
+      beforeMs > delayMs &&
+      beforeMs < afterMs &&
+      afterMs <= times[1] &&
+      afterMs <= delayMs + jumpResolutionMs &&
+      afterMs - beforeMs <= clockTolerance(afterMs) &&
+      unit(p) &&
+      p > 0 &&
+      (afterMs === times[1] ? p === progress[1] : p <= progress[1]) &&
+      Math.abs(delayMs + durationMs * p - afterMs) <= clockTolerance(afterMs)
+    ))
       throw new RangeError('Invalid source activation interval');
     clock.activation = { beforeMs, afterMs, progress: p };
   }
@@ -151,33 +161,33 @@ export function readSourceClock(input, end, start) {
     checkKeys(input.completion, intervalFields, 'completion');
     const { beforeMs, afterMs, progress: p } = input.completion;
     const mid = beforeMs + (afterMs - beforeMs) / 2;
-    const last = times.at(-1);
-    if (
-      !(
-        progress.at(-1) === 1 &&
-        Number.isFinite(beforeMs) &&
-        Number.isFinite(afterMs) &&
-        beforeMs > times.at(-2) &&
-        (!clock.activation || beforeMs > clock.activation.afterMs) &&
-        beforeMs >= last - jumpResolutionMs &&
-        beforeMs < afterMs &&
-        afterMs <= last - clockTolerance(last) &&
-        (mid === beforeMs || mid === afterMs) &&
-        unit(p) &&
-        p > progress.at(-2) &&
-        (!clock.activation || p > clock.activation.progress) &&
-        p < 1 &&
-        Math.abs(delayMs + durationMs * p - beforeMs) <= clockTolerance(beforeMs)
-      )
-    )
+    const last = times.at(-1)!;
+    if (!(
+      progress.at(-1) === 1 &&
+      Number.isFinite(beforeMs) &&
+      Number.isFinite(afterMs) &&
+      beforeMs > times.at(-2)! &&
+      (!clock.activation || beforeMs > clock.activation.afterMs) &&
+      beforeMs >= last - jumpResolutionMs &&
+      beforeMs < afterMs &&
+      afterMs <= last - clockTolerance(last) &&
+      (mid === beforeMs || mid === afterMs) &&
+      unit(p) &&
+      p > progress.at(-2)! &&
+      (!clock.activation || p > clock.activation.progress) &&
+      p < 1 &&
+      Math.abs(delayMs + durationMs * p - beforeMs) <= clockTolerance(beforeMs)
+    ))
       throw new RangeError('Invalid source completion interval');
     clock.completion = { beforeMs, afterMs, progress: p };
   }
   // Match the aliases accepted at seek time. Preserve the raw source
   // clock and every interior marker for replay and fold validation.
   if (start !== undefined && times[0] === (start / 1000) * 1000) times[0] = start;
-  if (end > delayMs && (times.at(-1) === (end / 1000) * 1000 ||
-      times.at(-1) === delayMs + ((end - delayMs) / 1000) * 1000))
-    times[times.length - 1] = end;
+  if (
+    end! > delayMs &&
+    (times.at(-1) === (end! / 1000) * 1000 || times.at(-1) === delayMs + ((end! - delayMs) / 1000) * 1000)
+  )
+    times[times.length - 1] = end!;
   return { clock, times };
 }

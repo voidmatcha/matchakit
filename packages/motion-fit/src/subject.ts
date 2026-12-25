@@ -1,8 +1,8 @@
 // Apply the same identity contract before any normalization or curve fitting.
 export function subjectGuard() {
-  let first,
+  let first: unknown,
     initialized = false;
-  return (key) => {
+  return (key: unknown) => {
     if (key !== undefined && (typeof key !== 'string' || !key.trim()))
       throw new Error('Expected a nonempty string subjectKey');
     if (initialized && key !== first)
@@ -12,7 +12,7 @@ export function subjectGuard() {
   };
 }
 
-export function validSubjects(rows) {
+export function validSubjects(rows: Iterable<{ subjectKey?: unknown }>) {
   const check = subjectGuard();
   try {
     for (const row of rows) check(row.subjectKey);

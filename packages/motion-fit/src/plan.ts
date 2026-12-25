@@ -1,3 +1,4 @@
+import type { MotionReadPlan, Sample } from './types.js';
 import { readTrack } from './track.js';
 import { fitMotion } from './motion.js';
 import { checkKeys } from './probe.js';
@@ -11,7 +12,7 @@ const fields = new Set([
   'maxErrorPx',
 ]);
 
-function clock(input, start, end, limit, label) {
+function clock(input: readonly number[], start: number, end: number, limit: number, label: string) {
   if (!Array.isArray(input) || input.length > limit) throw new TypeError('Invalid ' + label);
   const times = Array.from(input);
   if (times.some((t, i) => !Number.isFinite(t) || t < start || t > end || (i && times[i - 1] >= t)))
@@ -21,7 +22,17 @@ function clock(input, start, end, limit, label) {
 
 // Plan a single follow-up on a deterministic seekable clock. Never infer a position,
 // read held-out values, or substitute the result for the original fit.
-export function planMotionReads(samples, options = {}) {
+/** Request independent positions on a seekable clock without changing any existing verdict. */
+export function planMotionReads(
+  samples: readonly Sample[],
+  options: {
+    seekable?: boolean;
+    sourceKeyframeTimesMs?: readonly number[];
+    reservedTimesMs?: readonly number[];
+    maxExtraSamples?: number;
+    maxErrorPx?: number;
+  } = {},
+): MotionReadPlan {
   checkKeys(options, fields, 'planning option');
   const {
     seekable,
@@ -34,8 +45,8 @@ export function planMotionReads(samples, options = {}) {
   const { samples: rows } = readTrack(Array.from(samples, (row) => row && { ...row }));
   const times = rows.map((row) => row.ms),
     observed = new Set(times);
-  const source = clock(sourceKeyframeTimesMs, times[0], times.at(-1), 129, 'sourceKeyframeTimesMs');
-  const reserved = clock(reservedTimesMs, times[0], times.at(-1), 4096, 'reservedTimesMs');
+  const source = clock(sourceKeyframeTimesMs, times[0], times.at(-1)!, 129, 'sourceKeyframeTimesMs');
+  const reserved = clock(reservedTimesMs, times[0], times.at(-1)!, 4096, 'reservedTimesMs');
   if (reserved.some((t) => observed.has(t)))
     throw new RangeError('Training and reserved times must be disjoint');
   const strategy = source.length ? 'source-keyframes' : 'midpoints';
@@ -44,7 +55,12 @@ export function planMotionReads(samples, options = {}) {
     throw new RangeError('Invalid maxExtraSamples');
   if (!Number.isFinite(maxErrorPx) || maxErrorPx <= 0) throw new RangeError('Invalid maxErrorPx');
 
-  const result = (status, reason, needed = 0, additionalTimesMs = []) =>
+  const result = (
+    status: MotionReadPlan['status'],
+    reason: string,
+    needed = 0,
+    additionalTimesMs: number[] = [],
+  ): MotionReadPlan =>
     Object.freeze({
       diagnosticOnly: true,
       acceptanceEligible: false,
@@ -62,7 +78,7 @@ export function planMotionReads(samples, options = {}) {
   if (rows[0].subjectKey === undefined) return result('blocked', 'subject-unknown');
   if (rows.some((row) => row.readbackMs === undefined)) return result('blocked', 'clock-unknown');
 
-  let extra;
+  let extra: number[];
   if (source.length) {
     extra = source.filter((ms) => !observed.has(ms));
     if (!extra.length) return result('not-requested', 'source-already-observed');
@@ -88,10 +104,5 @@ export function planMotionReads(samples, options = {}) {
     const limit = Math.max(resolution, clockTolerance(all[i]));
     if (ticks(all[i]) - ticks(all[i - 1]) < ticks(limit)) return result('blocked', 'clock-resolution', n);
   }
-  return result(
-    'requested',
-    source.length ? 'missing-source-positions' : 'unstable-fit',
-    n,
-    extra,
-  );
+  return result('requested', source.length ? 'missing-source-positions' : 'unstable-fit', n, extra);
 }

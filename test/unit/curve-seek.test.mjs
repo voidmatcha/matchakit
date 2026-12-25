@@ -6,7 +6,7 @@ import {
   playback,
   samplePlayback,
 } from '@matchakit/motion-fit';
-import { contradictsCubic } from '../../packages/motion-fit/src/cubic.js';
+import { contradictsCubic } from '../../packages/motion-fit/dist/module/cubic.js';
 
 const clock = Array.from({ length: 51 }, (_, i) => 113 + i * 20);
 const options = (fn, maxSamples = 101) => ({
@@ -272,7 +272,7 @@ test('join diagnostics distinguish missing budget, insufficient resolution and s
 });
 
 test('step grid inference respects the open endpoint and cannot move a genuine off-grid jump', async () => {
-  const { stepCuts } = await import('../../packages/motion-fit/src/steps.js');
+  const { stepCuts } = await import('../../packages/motion-fit/dist/module/steps.js');
   const detect = (delta) => {
     const rows = [
       [0, 0],

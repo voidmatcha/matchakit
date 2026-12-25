@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fitMotion, playback, samplePlayback } from '@matchakit/motion-fit';
-import { fitForSampling } from '../../packages/motion-fit/src/motion.js';
+import { fitForSampling } from '../../packages/motion-fit/dist/module/motion.js';
 
 function staircase(target, sign, { shift = 0, wide = false } = {}) {
   const rows = [{ ms: 0, px: 0 }];

@@ -12,7 +12,13 @@ export { assertMotion } from './assert.js';
 export { probeMotion, keyframeTimes } from './probe.js';
 export { fitSeekableMotion } from './seek.js';
 export { probeKeyframeClock } from './clock.js';
-export { readEffectClock, inspectPlaybackClocks, fitFrameDecay, observeInputFrames, projectFrameDecay } from './live.js';
+export {
+  readEffectClock,
+  inspectPlaybackClocks,
+  fitFrameDecay,
+  observeInputFrames,
+  projectFrameDecay,
+} from './live.js';
 export { explainFit } from './explain.js';
 export { planMotionReads } from './plan.js';
 export { projectWheelScroll, replayScrollDelivery } from './wheel.js';
@@ -20,3 +26,4 @@ export { fitScrollLayer, fitScrollLeg, projectScrollLayer } from './layer.js';
 export { projectScrollTween, projectScrollScrub } from './tween.js';
 export { compareScrollLayers, compareScrollRepeats, inspectScrollPhases } from './scroll-report.js';
 export { fitScrollInertia, projectScrollInertia } from './inertia.js';
+export type * from './types.js';

@@ -1,13 +1,28 @@
+import type { Comparison, MotionLimits } from './types.js';
 import { excessPairs } from './readback.js';
 import { matchSchedule, checkGaps } from './schedule.js';
 import { compareMotion } from './compare.js';
 import { readTrack } from './track.js';
 
-const finiteLimit = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-const optionKeys = new Set(['maxErrorPx', 'maxRmsePx', 'axis', 'minSamples', 'maxGapMs', 'expectedTimesMs']);
+export type { MotionLimits, Comparison } from './types.js';
+
+const finiteLimit = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const optionKeys: Set<string | symbol> = new Set([
+  'maxErrorPx',
+  'maxRmsePx',
+  'axis',
+  'minSamples',
+  'maxGapMs',
+  'expectedTimesMs',
+]);
 
 /** Assert sampled displacement on the supplied common clock without retiming. */
-export function assertMotion(reference, candidate, options = {}) {
+export function assertMotion(reference: unknown, candidate: unknown, options: MotionLimits): Comparison;
+export function assertMotion(
+  reference: unknown,
+  candidate: unknown,
+  options: MotionLimits = {} as MotionLimits,
+) {
   if (options === null || typeof options !== 'object' || Array.isArray(options))
     throw new TypeError('Motion assertion options must be an object');
   for (const key of Reflect.ownKeys(options)) {
@@ -38,7 +53,10 @@ export function assertMotion(reference, candidate, options = {}) {
       checkGaps(samples, maxGapMs);
       for (const rows of [samples, readTrack(candidate, { axis }).samples]) {
         if (rows.every((r) => r.readbackMs !== undefined))
-          checkGaps(rows.map((r) => ({ ms: r.readbackMs })), maxGapMs);
+          checkGaps(
+            rows.map((r) => ({ ms: r.readbackMs! })),
+            maxGapMs,
+          );
         else if (excessPairs(rows, maxGapMs).length)
           throw new RangeError('Observed native sampling gap exceeds maxGapMs');
       }
@@ -49,7 +67,7 @@ export function assertMotion(reference, candidate, options = {}) {
   if (maxRmsePx !== undefined && comparison.rmsePx > maxRmsePx) failed.push('rmsePx');
   if (failed.length) {
     const rmsLimit = maxRmsePx === undefined ? 'not set' : String(maxRmsePx);
-    const error = new Error(
+    const error: Error & { comparison?: Comparison } = new Error(
       `Motion assertion failed (${failed.join(', ')}): maxErrorPx=${comparison.maxErrorPx} ` +
         `(limit ${maxErrorPx}), rmsePx=${comparison.rmsePx} (limit ${rmsLimit}); ` +
         `worstMs=${comparison.worstMs} ms`,

@@ -1,10 +1,16 @@
+import type { CubicFit, Sample, WindowFit } from './types.js';
 import { contradictsCubic, fitCubic } from './cubic.js';
 import { fitLinear, measureStops } from './linear.js';
 import { refuse } from './samples.js';
 
+type Position = Pick<Sample, 'ms' | 'px'>;
+type Cubic = Exclude<CubicFit, { status: 'insufficient' }>;
+type Window = Exclude<WindowFit, { status: 'insufficient' }>;
+type Model = { fit: Cubic; startMs: number; endMs: number; subframe: boolean };
+
 // Work from validated observations only. Three equal observations provide
 // some evidence of a hold, but pixel rounding can produce the same pattern.
-function edge(rows, direction) {
+function edge(rows: readonly Position[], direction: number) {
   const bound = direction > 0 ? 0 : rows.length - 1;
   let i = bound;
   while (rows[i + direction]?.px === rows[bound].px) i += direction;
@@ -14,16 +20,16 @@ function edge(rows, direction) {
 
 // Bake the active cubic and its holds into one full-duration CSS easing.
 // Sampling the Bezier parameter keeps knots close at steep time gradients.
-function bake(rows, startMs, endMs, cubic, limit) {
+function bake(rows: readonly Sample[], startMs: number, endMs: number, cubic: Cubic, limit: number) {
   const first = rows[0],
-    last = rows.at(-1);
+    last = rows.at(-1)!;
   const span = last.px - first.px;
   const [x1, y1, x2, y2] = cubic.points;
   const curve = [{ ms: startMs, px: first.px }];
   const count = 128;
   for (let i = 1; i < count; i++) {
     const u = i / count;
-    const coord = (a, b) => 3 * u * (1 - u) * ((1 - u) * a + u * b) + u ** 3;
+    const coord = (a: number, b: number) => 3 * u * (1 - u) * ((1 - u) * a + u * b) + u ** 3;
     curve.push({
       ms: startMs + coord(x1, x2) * cubic.durationMs,
       px: first.px + coord(y1, y2) * span,
@@ -47,9 +53,15 @@ function bake(rows, startMs, endMs, cubic, limit) {
 // Lagrange weight at zero is at most 5. If y minus the plateau is
 // within e at all four, its endpoint magnitude cannot exceed 4*5^3*e.
 // Reversing time gives the same bound at the other endpoint.
-export function flatWindowConflict(rows, starts, ends, tolerance) {
+export function flatWindowConflict(
+  rows: readonly Position[],
+  starts: number[],
+  ends: number[],
+  tolerance: number,
+) {
   if (!(ends[0] - starts[0] >= 5) || !(tolerance >= 0)) return false;
-  const left = rows[starts.at(-1)], right = rows[ends.at(-1)];
+  const left = rows[starts.at(-1)!],
+    right = rows[ends.at(-1)!];
   const duration = right?.ms - left?.ms;
   if (!(duration > 0) || !Number.isFinite(duration)) return false;
   const scale = Math.max(1, Math.abs(left.px), Math.abs(right.px));
@@ -59,7 +71,7 @@ export function flatWindowConflict(rows, starts, ends, tolerance) {
     const end = step > 0 ? ends[0] : starts[0];
     // Only use shared interior readings. Measuring from the farthest
     // endpoint keeps doubling valid for every subframe boundary.
-    let level, last, count;
+    let level: number | undefined, last!: number, count!: number;
     for (let i = start + step; i !== end; i += step) {
       const { ms, px } = rows[i];
       const elapsed = step * (ms - origin.ms);
@@ -83,17 +95,22 @@ export function flatWindowConflict(rows, starts, ends, tolerance) {
 // A fold uses only the selected prediction. Require a contradiction
 // inside every possible active window, including the full track. The
 // larger of the two limits also excludes a linear-equivalent cubic.
-export function rejectFoldCubic(rows, maxErrorPx) {
-  const start = edge(rows, 1)[0] + 1, end = edge(rows, -1)[0] - 1;
-  const noise = 0.0001 * Math.abs(rows.at(-1).px - rows[0].px);
+export function rejectFoldCubic(rows: readonly Position[], maxErrorPx: number) {
+  const start = edge(rows, 1)[0] + 1,
+    end = edge(rows, -1)[0] - 1;
+  const noise = 0.0001 * Math.abs(rows.at(-1)!.px - rows[0].px);
   const limit = Math.max(noise, maxErrorPx);
-  return contradictsCubic(rows, start, end, limit) &&
-    contradictsCubic(rows, 0, rows.length - 1, limit);
+  return contradictsCubic(rows, start, end, limit) && contradictsCubic(rows, 0, rows.length - 1, limit);
 }
 
 // Internal fallback. Never alter the original time base, including for
 // rejected fits. Estimates are bounded by measured frames, not a clock shift.
-export function fitWindow(rows, cubic, pixelStep, maxErrorPx) {
+export function fitWindow(
+  rows: readonly Sample[],
+  cubic: CubicFit,
+  pixelStep: number,
+  maxErrorPx: number,
+): WindowFit {
   if (cubic.status === 'insufficient' || !cubic.reasons.includes('large-residual')) {
     return refuse('no-window-evidence');
   }
@@ -103,11 +120,12 @@ export function fitWindow(rows, cubic, pixelStep, maxErrorPx) {
   const limit = Math.min(maxErrorPx, 0.5 + pixelStep / 2);
   // These interior observations occur in every candidate window, including
   // all subframe searches. Use the same peak cap as the large-residual gate.
-  const noise = Math.max(1.5 * pixelStep, 0.0001 * Math.abs(rows.at(-1).px - rows[0].px));
-  if (contradictsCubic(rows, starts[0] + 1, ends[0] - 1, Math.min(limit, noise))) return refuse('no-supported-window');
+  const noise = Math.max(1.5 * pixelStep, 0.0001 * Math.abs(rows.at(-1)!.px - rows[0].px));
+  if (contradictsCubic(rows, starts[0] + 1, ends[0] - 1, Math.min(limit, noise)))
+    return refuse('no-supported-window');
   if (flatWindowConflict(rows, starts, ends, Math.min(limit, noise))) return refuse('no-supported-window');
-  let best = null;
-  function estimate(start, end, lead = 0, tail = 0) {
+  let best = null as Window | null;
+  function estimate(start: number, end: number, lead = 0, tail = 0): Model | null {
     const subframe = lead !== 0 || tail !== 0;
     if (end - start < (subframe ? 9 : 7)) return null;
     const segment = rows.slice(start, end + 1);
@@ -115,18 +133,22 @@ export function fitWindow(rows, cubic, pixelStep, maxErrorPx) {
     const startMs = rows[start].ms + lead * (rows[start + 1].ms - rows[start].ms);
     const endMs = rows[end].ms - tail * (rows[end].ms - rows[end - 1].ms);
     segment[0] = { ms: startMs, px: rows[0].px };
-    segment[segment.length - 1] = { ms: endMs, px: rows.at(-1).px };
+    segment[segment.length - 1] = { ms: endMs, px: rows.at(-1)!.px };
     const fit = fitCubic(segment, { pixelStep });
     return fit.status === 'insufficient' ? null : { fit, startMs, endMs, subframe };
   }
-  function attempt(start, end, lead = 0, tail = 0, estimated) {
+  function attempt(start: number, end: number, lead = 0, tail = 0, estimated?: Model | null) {
     const model = estimated ?? estimate(start, end, lead, tail);
     if (!model) return;
     const { fit, startMs, endMs, subframe } = model;
-    if (fit.status === 'insufficient' || fit.maxErrorPx > limit || fit.reasons.includes('large-residual'))
+    if (
+      (fit.status as string) === 'insufficient' ||
+      fit.maxErrorPx > limit ||
+      fit.reasons.includes('large-residual')
+    )
       return;
     const baked = bake(rows, startMs, endMs, fit, limit);
-    if (!baked || baked.rmsePx >= cubic.rmsePx * 0.75) return;
+    if (!baked || baked.rmsePx >= (cubic as Cubic).rmsePx * 0.75) return;
     if (best && best.rmsePx <= baked.rmsePx + pixelStep * 0.01) return;
     best = {
       status: 'ambiguous',
@@ -136,7 +158,7 @@ export function fitWindow(rows, cubic, pixelStep, maxErrorPx) {
       endMs,
       subframe,
       delayMs: startMs - rows[0].ms,
-      endDelayMs: rows.at(-1).ms - endMs,
+      endDelayMs: rows.at(-1)!.ms - endMs,
       reasons: ['estimated-window', ...fit.reasons],
     };
   }
@@ -144,7 +166,7 @@ export function fitWindow(rows, cubic, pixelStep, maxErrorPx) {
   // A change can begin inside a sampling interval. Only try subframes
   // after the observed boundaries fail, and bound work on large inputs.
   if (!best && ends[0] - starts[0] <= 128) {
-    const offsets = (indices) => (indices.length === 1 ? [0] : [0, 0.25, 0.5, 0.75]);
+    const offsets = (indices: number[]) => (indices.length === 1 ? [0] : [0, 0.25, 0.5, 0.75]);
     for (const lead of offsets(starts))
       for (const tail of offsets(ends)) {
         if (lead || tail) attempt(starts[0], ends[0], lead, tail);
@@ -163,8 +185,9 @@ export function fitWindow(rows, cubic, pixelStep, maxErrorPx) {
     const leading = starts.length > 1;
     const start = starts[0],
       end = ends[0];
-    const evaluate = (fraction) => estimate(start, end, leading ? fraction : 0, leading ? 0 : fraction);
-    const loss = (model) => model?.fit.rmsePx ?? Infinity;
+    const evaluate = (fraction: number) =>
+      estimate(start, end, leading ? fraction : 0, leading ? 0 : fraction);
+    const loss = (model: Model | null) => model?.fit.rmsePx ?? Infinity;
     const ratio = (Math.sqrt(5) - 1) / 2;
     let left = 0,
       right = 1 - 1e-6;

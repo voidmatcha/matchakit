@@ -1,44 +1,79 @@
-// Compile only the requested member in prepack. The source and browser entries are ESM.
-// Node import and require share a single runtime graph and the same function objects.
+// Compile only the requested member in prepack. Sources are TypeScript.
+// dist/module holds plain ESM for browsers and bundlers. Node import and require
+// share the CommonJS graph and so the same function objects.
 const fs = require('node:fs');
 const path = require('node:path');
 const ts = require('typescript');
+const prettier = require('prettier');
 
 const names = ['motion-fit', 'capture-ready'];
 const requested = process.argv.slice(2);
-if (requested.some(name => !names.includes(name))) throw new Error('Unknown workspace');
+if (requested.some((name) => !names.includes(name))) throw new Error('Unknown workspace');
+const format = (code, parser) => prettier.format(code, { parser, printWidth: 110, singleQuote: true });
+const fail = (diagnostics) => {
+  if (diagnostics.length)
+    throw new Error(
+      ts.formatDiagnostics(diagnostics, {
+        getCanonicalFileName: (f) => f,
+        getCurrentDirectory: () => __dirname,
+        getNewLine: () => '\n',
+      }),
+    );
+};
+const config = ts.parseJsonConfigFileContent(
+  ts.readConfigFile(path.join(__dirname, 'tsconfig.json'), ts.sys.readFile).config,
+  ts.sys,
+  __dirname,
+);
+
 async function build(name) {
   const root = path.join(__dirname, 'packages', name);
   const pkg = require(path.join(root, 'package.json'));
   const src = path.join(root, 'src');
   const dest = path.join(root, 'dist');
+  const files = fs
+    .readdirSync(src)
+    .filter((f) => f.endsWith('.ts'))
+    .sort();
+  // Type errors stop the build, and declarations come from the checked sources.
+  const declarations = new Map();
+  const program = ts.createProgram(
+    files.map((f) => path.join(src, f)),
+    {
+      ...config.options,
+      noEmit: false,
+      declaration: true,
+      emitDeclarationOnly: true,
+      outDir: undefined,
+    },
+  );
+  fail(ts.getPreEmitDiagnostics(program));
+  fail(program.emit(undefined, (file, code) => declarations.set(path.basename(file), code)).diagnostics);
   const temp = fs.mkdtempSync(path.join(root, '.build-'));
   const write = (file, code) => fs.writeFileSync(path.join(temp, file), code);
   try {
-    for (const folder of ['esm', 'cjs', 'types']) fs.mkdirSync(path.join(temp, folder));
+    for (const folder of ['module', 'esm', 'cjs', 'types']) fs.mkdirSync(path.join(temp, folder));
     write('cjs/package.json', '{"type":"commonjs"}\n');
-    for (const file of fs.readdirSync(src).sort()) {
+    for (const file of files) {
       const code = fs.readFileSync(path.join(src, file), 'utf8');
-      if (file.endsWith('.js')) {
-        const output = ts.transpileModule(code, {
-          fileName: file, reportDiagnostics: true,
-          // The tarball already includes the fully documented ESM source.
+      const base = file.slice(0, -3);
+      const emit = (module, removeComments) =>
+        ts.transpileModule(code, {
+          fileName: file,
           compilerOptions: {
-            module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, removeComments: true,
+            module,
+            target: ts.ScriptTarget.ES2022,
+            verbatimModuleSyntax: module !== ts.ModuleKind.CommonJS,
+            removeComments,
           },
-        });
-        const errors = output.diagnostics.filter(d => d.category === ts.DiagnosticCategory.Error);
-        if (errors.length) throw new Error(file + ' ' + errors.map(d => d.messageText).join('\n'));
-        // Similar formatting lets gzip share repeated text between neighboring
-        // source and CommonJS members while preserving readable function names.
-        const emitted = name === 'motion-fit'
-          ? await require('prettier').format(output.outputText, { parser: 'babel', printWidth: 110, singleQuote: true })
-          : output.outputText;
-        write('cjs/' + file, emitted);
-      } else if (file.endsWith('.d.ts')) {
-        write('types/' + file, code);
-        write('cjs/' + file.replace(/\.d\.ts$/, '.d.cts'), code.replace(/\.js(?=['"])/g, '.cjs'));
-      }
+        }).outputText;
+      const declaration = declarations.get(base + '.d.ts');
+      write('types/' + base + '.d.ts', declaration);
+      write('cjs/' + base + '.d.cts', declaration.replace(/\.js(?=['"])/g, '.cjs'));
+      if (base === 'types') continue; // types only, nothing to run
+      write('module/' + base + '.js', await format(emit(ts.ModuleKind.ESNext, false), 'babel'));
+      // Similar formatting lets gzip share repeated text between neighboring members.
+      write('cjs/' + base + '.js', await format(emit(ts.ModuleKind.CommonJS, true), 'babel'));
     }
     for (const [entry, conditions] of Object.entries(pkg.exports)) {
       const file = path.basename(conditions.browser.default);
@@ -65,7 +100,7 @@ async function build(name) {
 async function main() {
   for (const name of requested.length ? requested : names) await build(name);
 }
-main().catch(error => {
+main().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });

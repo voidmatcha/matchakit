@@ -1,7 +1,20 @@
+import type { Part, Points, Sample, Split } from './types.js';
 import { sampleCubic } from './cubic.js';
 import { fitLinear } from './linear.js';
 
-const clocks = {
+type Clock = (t: number) => number;
+type Run = { start: number; end: number; slope: number; intercept: number };
+type Knot = { ms: number; px: number; z: number };
+type Base = {
+  startMs: number;
+  durationMs: number;
+  fromPx: number;
+  toPx: number;
+  pixelStep: number;
+  maxErrorPx: number;
+};
+
+const clocks: Record<string, Points | null> = {
   linear: null,
   ease: [0.25, 0.1, 0.25, 1],
   'ease-in': [0.42, 0, 1, 1],
@@ -12,7 +25,13 @@ const clocks = {
 // One measured extremum can separate two lines when each reaches
 // its level inside a different gap. Require four samples on each
 // moving side. The intersections and full replay are checked below.
-function isolatedTurn(rows, z, start, previous, tolerance) {
+function isolatedTurn(
+  rows: readonly Sample[],
+  z: number[],
+  start: number,
+  previous: Run | undefined,
+  tolerance: number,
+) {
   if (!previous || previous.end - previous.start < 3 || start + 4 >= rows.length) return false;
   const sign = Math.sign(previous.slope);
   const rise = (rows[start].px - rows[start - 1].px) * sign;
@@ -27,8 +46,8 @@ function isolatedTurn(rows, z, start, previous, tolerance) {
 // In a shared easing coordinate each straight leg constrains one slope.
 // Keep the intersection of allowed slopes through the first point. A short
 // unsupported leg invalidates the entire hypothesis, including at the ends.
-function lines(rows, z, tolerance, shortHolds) {
-  const runs = [];
+function lines(rows: readonly Sample[], z: number[], tolerance: number, shortHolds: boolean | undefined) {
+  const runs: Run[] = [];
   let start = 0;
   while (start < rows.length) {
     if (runs.length >= 12) return null;
@@ -50,8 +69,7 @@ function lines(rows, z, tolerance, shortHolds) {
       end++;
     }
     // Exact repeats fix a hold level even when the interval is brief.
-    if (end === start || (end - start < 3 && (!shortHolds || rows[end].px !== rows[start].px)))
-      return null;
+    if (end === start || (end - start < 3 && (!shortHolds || rows[end].px !== rows[start].px))) return null;
     const span = rows[end].px - rows[start].px;
     if (
       Math.abs(span) <= 8 * tolerance &&
@@ -65,8 +83,15 @@ function lines(rows, z, tolerance, shortHolds) {
   return runs.length >= 2 ? runs : null;
 }
 
-function join(rows, z, runs, clock, base, tolerance) {
-  const knots = [{ ms: base.startMs, px: base.fromPx, z: 0 }];
+function join(
+  rows: readonly Sample[],
+  z: number[],
+  runs: Run[],
+  clock: Clock,
+  base: Base,
+  tolerance: number,
+) {
+  const knots: Knot[] = [{ ms: base.startMs, px: base.fromPx, z: 0 }];
   for (let i = 1; i < runs.length; i++) {
     const a = runs[i - 1],
       b = runs[i];
@@ -97,13 +122,13 @@ function join(rows, z, runs, clock, base, tolerance) {
     const px = b.slope === 0 ? b.intercept : a.slope * pos + a.intercept;
     knots.push({ ms: hi, px, z: pos });
   }
-  knots.push({ ms: rows.at(-1).ms, px: base.toPx, z: 1 });
+  knots.push({ ms: rows.at(-1)!.ms, px: base.toPx, z: 1 });
   return knots;
 }
 
 // Bake the restricted portions of the global easing into per-leg linear()
 // stops. The caller checks this serialization against every original sample.
-function bake(a, b, clock, budget) {
+function bake(a: Knot, b: Knot, clock: Clock, budget: number): Part | null {
   const durationMs = b.ms - a.ms;
   if (durationMs <= 0 || b.z <= a.z) return null;
   if (a.px === b.px)
@@ -120,20 +145,25 @@ function bake(a, b, clock, budget) {
   return { startMs: a.ms, durationMs, fromPx: a.px, toPx: b.px, selected: 'linear', linear };
 }
 
-export function estimateKeyframes(rows, base) {
+export function estimateKeyframes(
+  rows: readonly Sample[],
+  base: Base,
+): (Extract<Split, { status: 'segmented' }> & { parts: Part[] }) | null {
   if (base.pixelStep || rows.length < 12 || rows.length > 512 || !base.maxErrorPx) return null;
   const px = rows.map((r) => r.px);
   const tolerance = Math.min(0.005, (Math.max(...px) - Math.min(...px)) * 1e-5);
   // Try sparse holds only after all fully supported clocks fail.
-  for (const [name, points, shortHolds] of [...Object.entries(clocks), ['linear', null, true]]) {
-    const clock = points ? (t) => sampleCubic(t, points) : (t) => t;
-    const at = (ms) => clock((ms - base.startMs) / base.durationMs);
+  for (const [name, points, shortHolds] of [...Object.entries(clocks), ['linear', null, true]] as Array<
+    [string, Points | null, boolean?]
+  >) {
+    const clock = points ? (t: number) => sampleCubic(t, points) : (t: number) => t;
+    const at = (ms: number) => clock((ms - base.startMs) / base.durationMs);
     const z = rows.map((row) => at(row.ms));
     const runs = lines(rows, z, tolerance, shortHolds);
     if (!runs) continue;
     const knots = join(rows, z, runs, clock, base, tolerance);
     if (!knots) continue;
-    const parts = runs.map((_, i) => bake(knots[i], knots[i + 1], at, base.maxErrorPx));
+    const parts = runs.map((_, i) => bake(knots[i], knots[i + 1], at, base.maxErrorPx)) as Part[];
     if (parts.every(Boolean))
       return {
         status: 'segmented',

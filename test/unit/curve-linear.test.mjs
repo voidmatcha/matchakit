@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fitLinear } from '../../packages/motion-fit/src/linear.js';
+import { fitLinear } from '../../packages/motion-fit/dist/module/linear.js';
 
 // Evaluate the actual CSS text with a separate interpolation implementation.
 function evaluateCss(css, ms, rows) {

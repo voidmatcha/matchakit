@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { probeMotion, keyframeTimes } from '../../packages/motion-fit/src/probe.js';
+import { probeMotion, keyframeTimes } from '../../packages/motion-fit/dist/module/probe.js';
 
 test(
   'timing signals expose a brief ancestor excursion missed by an equally sized regular clock',

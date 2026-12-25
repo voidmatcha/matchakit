@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertMotion } from '../../packages/motion-fit/src/assert.js';
-import { frameGap } from '../../packages/motion-fit/src/frame-gap.js';
-import { excessPairs, readbackLog } from '../../packages/motion-fit/src/readback.js';
-import { scanIntervals } from '../../packages/motion-fit/src/schedule.js';
+import { assertMotion } from '../../packages/motion-fit/dist/module/assert.js';
+import { frameGap } from '../../packages/motion-fit/dist/module/frame-gap.js';
+import { excessPairs, readbackLog } from '../../packages/motion-fit/dist/module/readback.js';
+import { scanIntervals } from '../../packages/motion-fit/dist/module/schedule.js';
 
 const at = (...times) => times.map((ms) => ({ ms, px: ms }));
 

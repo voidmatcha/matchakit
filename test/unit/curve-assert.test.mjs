@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertMotion } from '../../packages/motion-fit/src/assert.js';
-import { compareMotion } from '../../packages/motion-fit/src/compare.js';
+import { assertMotion } from '../../packages/motion-fit/dist/module/assert.js';
+import { compareMotion } from '../../packages/motion-fit/dist/module/compare.js';
 
 test('fractional frame periods tolerate subtraction rounding but still reject delayed frames', () => {
   const a = Array.from({ length: 241 }, (_, i) => ({ ms: (i * 1000) / 60, px: i }));

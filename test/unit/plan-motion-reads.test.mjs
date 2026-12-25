@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as api from "../../packages/motion-fit/src/index.js";
+import * as api from "../../packages/motion-fit/dist/module/index.js";
 
 const positions = (fn = (t) => 100 * t) =>
   Array.from({ length: 21 }, (_, i) => ({

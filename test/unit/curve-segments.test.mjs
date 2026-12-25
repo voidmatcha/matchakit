@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { splitMotion } from '../../packages/motion-fit/src/segments.js';
+import { splitMotion } from '../../packages/motion-fit/dist/module/segments.js';
 
 const observed = (values, step = 20) => values.map((px, i) => ({ ms: 125 + i * step, px }));
 function covers(result, size) {

@@ -36,10 +36,75 @@ import { playback, samplePlayback, matchesStepLevels } from './playback.js';
 import { compareMotion } from './compare.js';
 import { analyzeTrack, analyzeFold } from './single.js';
 import { refuse } from './samples.js';
+import type {
+  Analysis,
+  Holdout,
+  Insufficient,
+  MotionFit,
+  Part,
+  Sample,
+  SourceClock,
+  SourceEstimate,
+  SourceTiming,
+  Split,
+  StepsFit,
+  Track,
+  Validation,
+  ValidationFold,
+} from './types.js';
+
+type Segmented = Extract<MotionFit['segments'], { status: 'segmented' }> & { reason?: undefined };
+// Declare the segmented fields as absent so they stay readable on the union.
+type Unfit = Insufficient & { [K in Exclude<keyof Segmented, 'status' | 'reason'>]?: undefined };
+type Segments = Segmented | Unfit;
+type Draft = Omit<Segmented, 'rmsePx' | 'maxErrorPx'> & { rmsePx?: number; maxErrorPx?: number };
+type Ranges = Extract<Split, { status: 'segmented' }>;
+type Partition = Ranges & Pick<Segmented, 'progressCuts' | 'gridTimesMs' | 'jumpBrackets'>;
+type Joined = {
+  parts: Part[];
+  ranges: Ranges['ranges'];
+  reasons?: string[];
+  estimates?: SourceEstimate[];
+};
+type StepsPart = Extract<Part, { selected: 'steps' }>;
+type LinearPart = Extract<Part, { selected: 'linear' }>;
+type LinearModel = LinearPart['linear'];
+type StepsModel = Exclude<StepsFit, Insufficient>;
+type SpringModel = Exclude<MotionFit['spring'], Insufficient>;
+type Jumps = ReturnType<typeof stepCuts>;
+type SourceRead = { clock: SourceClock; times: number[] };
+type Recording = Track & {
+  sourceClock?: SourceRead;
+  keyframeTimesMs?: number[];
+  sourceTimes?: number[];
+  fineTimes?: Set<number>;
+  provisional?: boolean;
+};
+type Solved = Omit<
+  MotionFit,
+  'validation' | 'holdout' | 'acquisition' | 'sourceTiming' | 'stepClockAmbiguity' | 'segments'
+> & { segments: Segments };
+type FitOptions = {
+  axis?: 'x' | 'y';
+  maxErrorPx?: number;
+  validate?: boolean;
+  fineTimesMs?: readonly number[];
+  keyframeTimesMs?: readonly number[];
+  sourceKeyframeTimesMs?: readonly number[];
+  sourceClock?: SourceClock;
+  holdout?: unknown;
+  schedule?: Schedule;
+};
+type Schedule = {
+  fit: readonly number[];
+  holdout: readonly number[];
+  maxGapMs?: number;
+  fineTimesMs?: readonly number[];
+};
 
 // A pair of fitted curves can agree at the join but diverge on the
 // approach. Compare the two plans without using any withheld positions.
-function selectTurn(rows, base, split, checked) {
+function selectTurn(rows: readonly Sample[], base: Analysis, split: Ranges, checked: Segmented): Segmented {
   if (split.ranges.length > 32) return checked;
   const observed = fitParts(rows, base, split);
   if (observed.status !== 'segmented') return checked;
@@ -48,7 +113,8 @@ function selectTurn(rows, base, split, checked) {
   // Do not move a measured reversal on the strength of a sub-tolerance gain.
   if (observed.maxErrorPx - checked.maxErrorPx <= tolerance || observed.rmsePx < checked.rmsePx)
     return observed;
-  const plan = (segments) => playback({ ...base, selected: 'segments', segments });
+  // Playback reads only the selected model.
+  const plan = (segments: Segmented) => playback({ ...base, selected: 'segments', segments } as MotionFit);
   const prior = plan(observed),
     proposed = plan(checked);
   for (let i = 1; i < rows.length; i++) {
@@ -63,17 +129,17 @@ function selectTurn(rows, base, split, checked) {
   return observed;
 }
 
-function estimateStepTail(rows, base, timed) {
+function estimateStepTail(rows: readonly Sample[], base: Analysis, timed: Segments | null | undefined) {
   const start = rows[1].px === rows[0].px ? rows.findIndex((r) => r.px !== rows[0].px) : 0;
   if (start < 0) return null;
   const index = rows.findIndex((r, i) => i >= start && r.px === rows[i + 1]?.px);
   if (index < 0 || rows.length - index < 7) return null;
-  const heldEnd = rows.at(-2).px === rows.at(-1).px;
+  const heldEnd = rows.at(-2)!.px === rows.at(-1)!.px;
   if (heldEnd && timed?.parts?.at(-1)?.selected !== 'hold') return null;
   const join = estimateArrival(rows, index, base.maxErrorPx, start, heldEnd ? 'cubic' : undefined);
   if (!join) return null;
   const tail = !heldEnd && stepTail(rows.slice(index), join.entryBracket, base.maxErrorPx);
-  const candidate = {
+  const candidate: Draft = {
     status: 'segmented',
     reasons: ['estimated-keyframes', 'independent-leg-easing', 'bracketed-steps'],
     entryBracket: join.entryBracket,
@@ -84,9 +150,12 @@ function estimateStepTail(rows, base, timed) {
     candidate.departureBracket = join.departureBracket;
     candidate.ranges.unshift({ startIndex: 0, endIndex: start - 1 });
     candidate.parts.unshift({
-      selected: 'hold', hold: { css: 'linear' },
-      fromPx: rows[0].px, toPx: rows[0].px,
-      startMs: rows[0].ms, durationMs: join.curve.startMs - rows[0].ms,
+      selected: 'hold',
+      hold: { css: 'linear' },
+      fromPx: rows[0].px,
+      toPx: rows[0].px,
+      startMs: rows[0].ms,
+      durationMs: join.curve.startMs - rows[0].ms,
     });
   }
   if (tail) {
@@ -101,26 +170,33 @@ function estimateStepTail(rows, base, timed) {
     // A narrow jump can expose plateau boundaries on the approach.
     // Its observed leading hold then occupies a separate part. Replace
     // only the approach, retaining every measured staircase boundary.
-    const leadingHold = join.departureBracket && timed?.parts?.[0]?.selected === 'hold' &&
-      timed.ranges[0].endIndex === start - 1;
+    const leadingHold =
+      join.departureBracket &&
+      timed?.parts?.[0]?.selected === 'hold' &&
+      timed.ranges![0].endIndex === start - 1;
     const tailStart = leadingHold ? 2 : 1;
     if (
       !brackets ||
       brackets.length < 3 ||
       brackets.some(({ before, after }) => after.ms - before.ms > jumpResolutionMs) ||
-      timed.parts.length !== brackets.length + tailStart + Number(heldEnd) ||
-      timed.ranges[tailStart].startIndex !== index ||
-      timed.parts.slice(tailStart, tailStart + brackets.length)
+      timed!.parts!.length !== brackets.length + tailStart + Number(heldEnd) ||
+      timed!.ranges![tailStart].startIndex !== index ||
+      timed!
+        .parts!.slice(tailStart, tailStart + brackets.length)
         .some((p) => p.selected !== 'steps' || p.steps.count !== 1)
-    ) return null;
+    )
+      return null;
     const { estimatedMs: startMs, reducedMs } = join.entryBracket;
     const durationMs = brackets[0].estimatedMs - startMs;
     if (!(durationMs > 0) || Math.abs(startMs - reducedMs) > durationMs / 100) return null;
     for (const reason of ['centered-step-brackets', 'refined-step-brackets', 'estimated-step-period'])
-      if (timed.reasons.includes(reason)) candidate.reasons.push(reason);
+      if (timed!.reasons!.includes(reason)) candidate.reasons.push(reason);
     candidate.jumpBrackets = brackets;
-    candidate.ranges.push(...timed.ranges.slice(tailStart));
-    candidate.parts.push({ ...timed.parts[tailStart], startMs, durationMs }, ...timed.parts.slice(tailStart + 1));
+    candidate.ranges.push(...timed!.ranges!.slice(tailStart));
+    candidate.parts.push(
+      { ...timed!.parts![tailStart], startMs, durationMs },
+      ...timed!.parts!.slice(tailStart + 1),
+    );
   }
   const checked = scoreSegments(rows, base, candidate, Math.min(0.03, base.maxErrorPx));
   return checked.status === 'segmented' ? checked : null;
@@ -128,24 +204,40 @@ function estimateStepTail(rows, base, timed) {
 
 // Later measured jumps need not mark the arrival at their first level.
 // Keep every jump and any measured departure on the retained clock.
-function markedArrival(rows, base, split, measured) {
+function markedArrival(
+  rows: readonly Sample[],
+  base: Analysis,
+  split: Segmented,
+  measured: readonly number[],
+) {
   if (!measured.length) return null;
   const { parts, ranges, jumpBrackets } = split;
   const [hold, movement, step, next] = parts;
   if (
-    !jumpBrackets || jumpBrackets.length < 3 ||
+    !jumpBrackets ||
+    jumpBrackets.length < 3 ||
     jumpBrackets.some(({ before, after }) => after.ms - before.ms > jumpResolutionMs) ||
-    hold.selected !== 'hold' || movement?.selected !== 'linear' || movement.linear.stops.length <= 2 ||
-    step?.selected !== 'steps' || step.steps.count !== 1 || step.steps.css !== 'steps(1, end)' ||
+    hold.selected !== 'hold' ||
+    movement?.selected !== 'linear' ||
+    movement.linear.stops.length <= 2 ||
+    step?.selected !== 'steps' ||
+    step.steps.count !== 1 ||
+    step.steps.css !== 'steps(1, end)' ||
     next?.startMs !== jumpBrackets[0].estimatedMs
-  ) return null;
+  )
+    return null;
   const { startIndex: a, endIndex: b } = ranges[1];
   if (
-    a < 1 || ranges[0].endIndex !== a || ranges[2].startIndex !== b ||
-    rows[a].ms !== movement.startMs || rows[b].ms !== step.startMs ||
-    rows[b].px !== rows[b + 1]?.px || measured.at(-1) <= step.startMs ||
+    a < 1 ||
+    ranges[0].endIndex !== a ||
+    ranges[2].startIndex !== b ||
+    rows[a].ms !== movement.startMs ||
+    rows[b].ms !== step.startMs ||
+    rows[b].px !== rows[b + 1]?.px ||
+    measured.at(-1)! <= step.startMs ||
     measured.some((ms) => ms <= step.startMs && ms !== movement.startMs)
-  ) return null;
+  )
+    return null;
   const anchored = measured.includes(movement.startMs);
   const join = anchored
     ? estimateArrival(rows.slice(a, b + 1), b - a, base.maxErrorPx)
@@ -155,7 +247,7 @@ function markedArrival(rows, base, split, measured) {
   const { estimatedMs: startMs, reducedMs } = entryBracket;
   const durationMs = next.startMs - startMs;
   if (!(durationMs > 0) || Math.abs(startMs - reducedMs) > durationMs / 100) return null;
-  const candidate = {
+  const candidate: Draft = {
     ...split,
     entryBracket,
     ...(departureBracket ? { departureBracket } : {}),
@@ -174,14 +266,17 @@ function markedArrival(rows, base, split, measured) {
 
 // A later jump can hide an earlier reversal. Project both ends of each
 // moving leg twice, and preserve the measured hold and every later part.
-function refineHeldApproach(rows, base, fit) {
+function refineHeldApproach(rows: readonly Sample[], base: Analysis, fit: Segments): Segments {
   if (base.pixelStep || fit.status !== 'segmented' || !fit.reasons.includes('directional-reversal'))
     return fit;
   const { parts, ranges } = fit;
   const [first, second, hold] = parts;
   if (
-    hold?.selected !== 'hold' || first.selected !== 'linear' || second.selected !== 'linear' ||
-    first.linear.stops.length <= 2 || second.linear.stops.length <= 2
+    hold?.selected !== 'hold' ||
+    first.selected !== 'linear' ||
+    second.selected !== 'linear' ||
+    first.linear.stops.length <= 2 ||
+    second.linear.stops.length <= 2
   )
     return fit;
   const peak = ranges[0].endIndex;
@@ -199,9 +294,11 @@ function refineHeldApproach(rows, base, fit) {
     const { estimatedMs, reducedMs } = leg.entryBracket;
     if (Math.abs(estimatedMs - reducedMs) > leg.curve.durationMs / 100) return fit;
   }
-  const candidate = {
+  const candidate: Draft = {
     ...fit,
-    reasons: [...new Set([...fit.reasons, 'estimated-keyframes', 'independent-leg-easing', 'uncertain-hold-edge'])],
+    reasons: [
+      ...new Set([...fit.reasons, 'estimated-keyframes', 'independent-leg-easing', 'uncertain-hold-edge']),
+    ],
     departureBrackets: [outward.departureBracket, back.departureBracket],
     entryBrackets: [outward.entryBracket, back.entryBracket],
     parts: [
@@ -221,17 +318,19 @@ function refineHeldApproach(rows, base, fit) {
     ],
   };
   const checked = scoreSegments(rows, base, candidate, base.maxErrorPx);
-  return checked.status === 'segmented' && checked.rmsePx <= fit.rmsePx && checked.maxErrorPx <= fit.maxErrorPx
+  return checked.status === 'segmented' &&
+    checked.rmsePx <= fit.rmsePx &&
+    checked.maxErrorPx <= fit.maxErrorPx
     ? checked
     : fit;
 }
 
-function segmentPlan(rows, base) {
+function segmentPlan(rows: readonly Sample[], base: Analysis): Segments {
   const { pixelStep, maxErrorPx } = base;
   const split = splitMotion(rows, { pixelStep });
   // A decaying shape alone cannot rule out a sequence of CSS movements.
   // Actual spring fits already won in solve. Try the simpler shared clock first.
-  const nonlinear = base.selected === 'linear' && base.linear.stops.length > 2;
+  const nonlinear = base.selected === 'linear' && (base.linear as LinearModel).stops.length > 2;
   if (
     split.status === 'segmented' ||
     split.reason === 'decaying-oscillation' ||
@@ -255,7 +354,7 @@ function segmentPlan(rows, base) {
   // Equal endpoints cannot normalize a nonconstant range. Retry only
   // an otherwise unsupported track, splitting at the largest measured
   // excursion. Keep both sides, including small variations on a hold.
-  const ranges = [];
+  const ranges: Ranges['ranges'] = [];
   for (const { startIndex, endIndex } of split.ranges) {
     let peak = startIndex;
     const level = rows[startIndex].px;
@@ -276,7 +375,13 @@ function segmentPlan(rows, base) {
 // A delayed staircase has no observed start. Under a common period,
 // any pair of jump brackets bounds every other cut by interpolation
 // or extrapolation. The turn also has independent return-side bounds.
-function outboundBounds(rows, jumps, count, turnLo, turnHi) {
+function outboundBounds(
+  rows: readonly Sample[],
+  jumps: Jumps,
+  count: number,
+  turnLo: number,
+  turnHi: number,
+) {
   if (count < 4) return;
   const outward = jumps.slice(0, count);
   const height = outward[0].right.px - outward[0].left.px;
@@ -291,7 +396,7 @@ function outboundBounds(rows, jumps, count, turnLo, turnHi) {
       return;
   }
   const limits = outward.map(({ left, right }) => ({ lo: left.ms, hi: right.ms }));
-  const turn = limits.at(-1);
+  const turn = limits.at(-1)!;
   turn.lo = Math.max(turn.lo, turnLo);
   turn.hi = Math.min(turn.hi, turnHi);
   if (turn.lo >= turn.hi) return;
@@ -325,9 +430,9 @@ function outboundBounds(rows, jumps, count, turnLo, turnHi) {
 // identifying the exact switch. Completion may precede the recording
 // endpoint slightly. Leave that jump alone and intersect only the
 // preceding measured brackets, counting periods back from the end.
-function constrainReturn(rows, jumps, cuts) {
-  const end = rows.at(-1).ms;
-  const last = jumps.at(-1);
+function constrainReturn(rows: readonly Sample[], jumps: Jumps, cuts: Map<number, number>) {
+  const end = rows.at(-1)!.ms;
+  const last = jumps.at(-1)!;
   if (jumps.length < 5 || end - last.left.ms > jumpResolutionMs) return;
   // A completed plateau can end before the recording does. Only use
   // the recording end if the final bracket still supports that time
@@ -368,8 +473,8 @@ function constrainReturn(rows, jumps, cuts) {
   const count = train.length;
   const outbound = outboundBounds(rows, jumps, start, end - count * upper, end - count * lower);
   if (outbound) {
-    lower = Math.max(lower, (end - outbound.at(-1).hi) / count);
-    upper = Math.min(upper, (end - outbound.at(-1).lo) / count);
+    lower = Math.max(lower, (end - outbound.at(-1)!.hi) / count);
+    upper = Math.min(upper, (end - outbound.at(-1)!.lo) / count);
   }
   let changed = false;
   for (let i = outbound ? 0 : start - 1; i < jumps.length - 1; i++) {
@@ -394,18 +499,23 @@ function constrainReturn(rows, jumps, cuts) {
 // Preserve the first estimate while it is consistent with all readings.
 // Rebuild the earlier brackets from this fold's training data alone.
 // Crossing the old estimate only moves it to the nearest supported side.
-function refineCuts(rows, jumps, extra) {
+function refineCuts(rows: readonly Sample[], jumps: Jumps, extra: ReadonlySet<number>) {
   const earlier = rows.filter((r) => !extra.has(r.ms));
   const original = stepCuts(earlier, []);
   if (!original.length || original.some((g) => g.atMs !== undefined)) return;
   // Only a return with two unsupported centers can use endpoint
   // refinement. A fold may retain support on just one side.
-  const endpoints = original.length === 2 &&
+  const endpoints =
+    original.length === 2 &&
     (original[0].right.px - original[0].left.px) * (original[1].right.px - original[1].left.px) < 0 &&
-    original.every(({ index: j, left, right }) => right.ms - left.ms <= jumpResolutionMs &&
-      earlier[j - 2]?.px === left.px && earlier[j + 1]?.px === right.px &&
-      earlier[j + 1].ms - earlier[j - 2].ms > jumpResolutionMs);
-  const cuts = new Map();
+    original.every(
+      ({ index: j, left, right }) =>
+        right.ms - left.ms <= jumpResolutionMs &&
+        earlier[j - 2]?.px === left.px &&
+        earlier[j + 1]?.px === right.px &&
+        earlier[j + 1].ms - earlier[j - 2].ms > jumpResolutionMs,
+    );
+  const cuts = new Map<number, number>();
   for (const { index, left, right, atMs, inferredJoin } of jumps) {
     if (atMs !== undefined && !inferredJoin) continue;
     // Omission can leave a different jump without two plateau samples.
@@ -430,18 +540,27 @@ function refineCuts(rows, jumps, extra) {
 
 // Break only at observed positions. A supplied keyframe is a timing hint,
 // never permission to invent its position or drop the surrounding samples.
-function timedParts(rows, base, supplied, missing = [], source, leadingHold, approaches, track) {
+function timedParts(
+  rows: readonly Sample[],
+  base: Analysis,
+  supplied: number[],
+  missing: number[] = [],
+  source?: SourceRead,
+  leadingHold?: number,
+  approaches?: Set<number>,
+  track?: Recording,
+): Segments | null {
   // A delay or timing marker cannot turn a static trace into motion.
   if (rows.every((r) => r.px === rows[0].px)) return null;
   const initial = base.pixelStep ? [] : stepCuts(rows, supplied, missing, approaches);
   const refined = track?.fineTimes && refineCuts(rows, initial, track.fineTimes);
   const anchors = [
     ...supplied,
-    ...initial.filter((g) => g.inferredJoin && !refined?.has(g.index)).map((g) => g.atMs),
+    ...initial.filter((g) => g.inferredJoin && !refined?.has(g.index)).map((g) => g.atMs!),
   ];
   const turns = initial.length && anchors.length ? plateauTurns(rows, anchors) : [];
   // Determine plateau turns before projecting any fallback estimates.
-  const constrained = refined && !track.provisional && constrainReturn(rows, initial, refined);
+  const constrained = refined && !track!.provisional && constrainReturn(rows, initial, refined);
   const times = [...supplied, ...turns].sort((a, b) => a - b);
   const markers = supplied.some((ms) => ms !== leadingHold) ? ['measured-keyframes'] : [];
   if (leadingHold !== undefined) markers.push('observed-leading-hold');
@@ -517,7 +636,7 @@ function timedParts(rows, base, supplied, missing = [], source, leadingHold, app
   if (jumps.some((g) => g.estimatedTerminal)) reasons.push('estimated-terminal-step');
   if (jumps.some((g) => !g.afterJoin && !g.inferredJoin && g.atMs !== undefined))
     reasons.push('estimated-step-grid');
-  const split = partition(cuts, reasons);
+  const split: Partition = partition(cuts, reasons);
   const progressCuts = alignProgress(jumps, source, rows);
   if (progressCuts.length) {
     split.progressCuts = progressCuts;
@@ -528,7 +647,7 @@ function timedParts(rows, base, supplied, missing = [], source, leadingHold, app
     split.gridTimesMs = gridTimes;
     reasons.push('source-timed-grid');
   }
-  const jumpTimes = new Map();
+  const jumpTimes = new Map<number, number>();
   if (jumps.length) {
     // For one unknown switch in (a, b], the midpoint minimizes worst-case
     // timing error. Require repeated levels on both sides within the same
@@ -536,7 +655,8 @@ function timedParts(rows, base, supplied, missing = [], source, leadingHold, app
     const unmarked = !times.length && !source && !missing.length && jumps.every((g) => g.atMs === undefined);
     split.jumpBrackets = jumps.map(({ left, right, atMs, index }) => {
       let estimatedMs = atMs ?? right.ms;
-      const a = rows[index - 2], b = rows[index + 1];
+      const a = rows[index - 2],
+        b = rows[index + 1];
       if (unmarked && a?.px === left.px && b?.px === right.px && b.ms - a.ms <= jumpResolutionMs) {
         const center = left.ms + (right.ms - left.ms) / 2;
         if (left.ms < center && center < right.ms) estimatedMs = center;
@@ -552,7 +672,7 @@ function timedParts(rows, base, supplied, missing = [], source, leadingHold, app
   // Keep joins inferred from positions or jump brackets unchanged.
   // Only measured keyframes can anchor a leg for further reduction.
   const anchored = !jumps.length && !turns.length && leadingHold === undefined && supplied.length > 0;
-  let candidate = fitParts(rows, base, split, jumpTimes, anchored);
+  let candidate: Segments = fitParts(rows, base, split, jumpTimes, anchored);
   if (source && base.startMs === 0 && candidate.status === 'segmented' && missing.length) {
     const estimate = calibrated.find((g) => g.join)?.join;
     if (estimate) candidate = splitStepJoin(rows, base, candidate, estimate);
@@ -562,7 +682,7 @@ function timedParts(rows, base, supplied, missing = [], source, leadingHold, app
   // legs. Keep unsupported levels compact.
   if (source && base.startMs === 0 && candidate.status === 'segmented' && jumps !== calibrated) {
     const { times } = source;
-    const exactEnd = candidate.parts.at(-1).steps?.maxErrorPx === 0;
+    const exactEnd = (candidate.parts.at(-1) as Partial<StepsPart>).steps?.maxErrorPx === 0;
     if (measured || exactEnd) {
       const anchors = measured ? times : times.slice(-2);
       return timedStaircases(rows, base, candidate, calibrated, anchors, measured ?? 'terminal');
@@ -573,13 +693,18 @@ function timedParts(rows, base, supplied, missing = [], source, leadingHold, app
 
 // Split the retained bracket without inserting an observation. The
 // intermediate value is a prediction, never a measured source position.
-function splitStepJoin(rows, base, candidate, { ms, enter, exit, index, px }) {
+function splitStepJoin(
+  rows: readonly Sample[],
+  base: Analysis,
+  candidate: Segmented,
+  { ms, enter, exit, index, px }: NonNullable<Jumps[number]['join']>,
+): Segments {
   const i = candidate.ranges.findIndex((r) => r.endIndex === index);
   const part = candidate.parts[i];
   const cut = candidate.progressCuts?.find((c) => c.ms === ms && c.side === 'before');
   if (
     !cut ||
-    part?.steps?.count !== 1 ||
+    (part as Partial<StepsPart> | undefined)?.steps?.count !== 1 ||
     !Number.isFinite(px) ||
     px === part.fromPx ||
     px === part.toPx ||
@@ -605,10 +730,10 @@ function splitStepJoin(rows, base, candidate, { ms, enter, exit, index, px }) {
     { startIndex: ranges[i].startIndex, endIndex: index - 1 },
     { startIndex: index - 1, endIndex: index },
   );
-  const progressCuts = candidate.progressCuts.map((c) =>
+  const progressCuts = candidate.progressCuts!.map((c) =>
     c === cut ? { ...c, estimatedMs: exit, estimatedJoinMs: enter, estimatedJoinPx: px } : c,
   );
-  const jumpBrackets = candidate.jumpBrackets.map((gap) =>
+  const jumpBrackets = candidate.jumpBrackets!.map((gap) =>
     gap.after.ms === rows[index].ms ? { ...gap, estimatedMs: exit } : gap,
   );
   const checked = scoreSegments(
@@ -627,13 +752,20 @@ function splitStepJoin(rows, base, candidate, { ms, enter, exit, index, px }) {
 // Keep the compact model and its measured endpoints. The source clock
 // can resolve local CSS rounding only on a complete, supported grid.
 // Recheck all retained positions before using the transition times.
-function timedStaircases(rows, base, candidate, jumps, times, evidence) {
-  const parts = candidate.parts.map((part, i) => {
+function timedStaircases(
+  rows: readonly Sample[],
+  base: Analysis,
+  candidate: Segmented,
+  jumps: Jumps,
+  times: readonly number[],
+  evidence?: string,
+) {
+  const parts = candidate.parts.map((part, i): Part => {
     if (part.selected !== 'steps' || part.steps.count < 2) return part;
     if (part.steps.css !== `steps(${part.steps.count}, end)`) return part;
     const { startIndex, endIndex } = candidate.ranges[i];
     const { count } = part.steps;
-    let sourceLevelsPx;
+    let sourceLevelsPx: number[] | undefined;
     if (evidence && part.steps.maxErrorPx !== 0) {
       // Keep measured values verbatim. Require a single value throughout
       // each plateau and a complete sequence of supported levels.
@@ -656,19 +788,15 @@ function timedStaircases(rows, base, candidate, jumps, times, evidence) {
       }
     }
     const at = times.indexOf(part.startMs);
-    if (
-      at < 0 ||
-      times[at + 1] !== rows[endIndex].ms ||
-      part.durationMs !== rows[endIndex].ms - part.startMs
-    )
+    if (at < 0 || times[at + 1] !== rows[endIndex].ms || part.durationMs !== rows[endIndex].ms - part.startMs)
       return part;
     const cuts = jumps.filter((g) => g.clockCut && startIndex < g.index && g.index < endIndex);
     if (cuts.length !== part.steps.count - 1) return part;
-    const steps = { ...part.steps, sourceCutsMs: cuts.map((g) => g.atMs) };
+    const steps: StepsPart['steps'] = { ...part.steps, sourceCutsMs: cuts.map((g) => g.atMs!) };
     if (sourceLevelsPx) steps.sourceLevelsPx = sourceLevelsPx;
     return { ...part, steps };
   });
-  if (!parts.some((p) => p.steps?.sourceCutsMs)) return candidate;
+  if (!parts.some((p) => (p as Partial<StepsPart>).steps?.sourceCutsMs)) return candidate;
   const checked = scoreSegments(rows, base, { ...candidate, parts }, base.maxErrorPx);
   return checked.status === 'segmented' &&
     checked.maxErrorPx <= candidate.maxErrorPx &&
@@ -677,7 +805,7 @@ function timedStaircases(rows, base, candidate, jumps, times, evidence) {
     : candidate;
 }
 
-function partition(cuts, reasons) {
+function partition(cuts: ReadonlySet<number>, reasons: string[]): Ranges {
   const indices = [...cuts].sort((a, b) => a - b);
   const ranges = indices.slice(1).map((endIndex, i) => ({ startIndex: indices[i], endIndex }));
   return { status: 'segmented', ranges, reasons };
@@ -686,7 +814,7 @@ function partition(cuts, reasons) {
 // Require enough readings for the same three-way validation as a full
 // track. A repeated level or a poorly sampled bend can hide another join.
 const validationMinimum = 11;
-function smoothLeg(samples, limit) {
+function smoothLeg(samples: readonly Sample[], limit: number) {
   if (samples.length < validationMinimum) return false;
   let hasSmallChange = false;
   for (let i = 1; i < samples.length; i++) {
@@ -695,19 +823,24 @@ function smoothLeg(samples, limit) {
       { ms, px } = samples[i];
     if (px === a.px) return false;
     if (Math.abs(px - a.px) < limit) hasSmallChange = true;
-    if (b && Math.abs(px - a.px - (b.px - a.px) * ((ms - a.ms) / (b.ms - a.ms))) > limit)
-      return false;
+    if (b && Math.abs(px - a.px - (b.px - a.px) * ((ms - a.ms) / (b.ms - a.ms))) > limit) return false;
   }
   return hasSmallChange;
 }
 
-function fitParts(rows, base, split, jumps, anchored = false) {
+function fitParts(
+  rows: readonly Sample[],
+  base: Analysis,
+  split: Partition,
+  jumps?: ReadonlyMap<number, number>,
+  anchored = false,
+): Segments {
   const { pixelStep, maxErrorPx } = base;
-  const parts = [];
+  const parts: Part[] = [];
   for (const { startIndex, endIndex } of split.ranges) {
     const samples = rows.slice(startIndex, endIndex + 1);
     const first = samples[0],
-      last = samples.at(-1);
+      last = samples.at(-1)!;
     const startMs = jumps?.get(startIndex) ?? first.ms;
     const endMs = jumps?.get(endIndex) ?? last.ms;
     const span = { startMs, durationMs: endMs - startMs, fromPx: first.px, toPx: last.px };
@@ -741,7 +874,7 @@ function fitParts(rows, base, split, jumps, anchored = false) {
       first.ms === startMs &&
       last.ms === endMs &&
       rows[endIndex + 1]?.px === last.px &&
-      part.linear.reason === 'low-displacement'
+      (part.linear as Insufficient).reason === 'low-displacement'
     ) {
       parts.push({
         ...span,
@@ -749,7 +882,10 @@ function fitParts(rows, base, split, jumps, anchored = false) {
         linear: {
           status: 'approximation',
           css: 'linear',
-          stops: [[0, 0], [1, 1]],
+          stops: [
+            [0, 0],
+            [1, 1],
+          ],
           rmsePx: 0,
           maxErrorPx: 0,
         },
@@ -760,10 +896,14 @@ function fitParts(rows, base, split, jumps, anchored = false) {
     // normalized ordinates are exactly zero and one. Keep the
     // measured boundary and check the serialized stop against all rows.
     if (
-      !part.selected && split.reasons.includes('internal-hold') &&
+      !part.selected &&
+      split.reasons.includes('internal-hold') &&
       (split.reasons.includes('internal-return') || split.reasons.includes('uncertain-hold-edge')) &&
-      part.linear.reason === 'low-displacement' && first.px !== last.px &&
-      startIndex > 0 && endIndex < rows.length - 1 && samples.length >= 4 &&
+      (part.linear as Insufficient).reason === 'low-displacement' &&
+      first.px !== last.px &&
+      startIndex > 0 &&
+      endIndex < rows.length - 1 &&
+      samples.length >= 4 &&
       samples.slice(1, -1).every((r) => r.px === samples[1].px) &&
       (samples[1].px === first.px || samples[1].px === last.px)
     ) {
@@ -771,18 +911,25 @@ function fitParts(rows, base, split, jumps, anchored = false) {
       const at = samples[value ? 1 : samples.length - 2].ms;
       const percent = 100 * ((at - startMs) / span.durationMs);
       if (!(percent / 100 > 0 && percent / 100 < 1)) return refuse('unsupported-part');
-      const stops = [[0, 0], [percent / 100, value], [1, 1]];
+      const stops: Array<[time: number, value: number]> = [
+        [0, 0],
+        [percent / 100, value],
+        [1, 1],
+      ];
       const score = measureStops(samples, stops, maxErrorPx);
       if (score.violations.length) return refuse('segment-residual');
-      const linear = {
-        status: 'approximation', css: 'linear(0 0%, ' + value + ' ' + percent + '%, 1 100%)',
-        stops, rmsePx: score.rmsePx, maxErrorPx: score.maxErrorPx,
+      const linear: LinearModel = {
+        status: 'approximation',
+        css: 'linear(0 0%, ' + value + ' ' + percent + '%, 1 100%)',
+        stops,
+        rmsePx: score.rmsePx,
+        maxErrorPx: score.maxErrorPx,
       };
       parts.push({ ...span, selected: 'linear', linear });
       continue;
     }
     if (!part.selected) return refuse('unsupported-part');
-    if (!pixelStep && part.selected === 'linear' && part.linear.stops.length > 2) {
+    if (!pixelStep && part.selected === 'linear' && (part.linear as LinearModel).stops.length > 2) {
       const cubic = fitShortLeg(samples, maxErrorPx);
       if (cubic) {
         parts.push({ ...span, selected: 'cubic', cubic });
@@ -793,15 +940,21 @@ function fitParts(rows, base, split, jumps, anchored = false) {
       // local residual peaks without assuming a common curvature sign.
       const reversal = !anchored && split.reasons.includes('directional-reversal');
       if ((anchored || reversal) && smoothLeg(samples, limit))
-        part.linear = refineArc(samples, part.linear, limit, reversal);
+        part.linear = refineArc(samples, part.linear as LinearModel, limit, reversal);
     }
-    parts.push({ ...span, selected: part.selected, [part.selected]: part[part.selected] });
+    parts.push({ ...span, selected: part.selected, [part.selected]: part[part.selected] } as Part);
   }
   return scoreSegments(rows, base, { ...split, parts }, maxErrorPx);
 }
 
-function scoreSegments(rows, base, segments, maxErrorPx) {
-  const plan = playback({ ...base, selected: 'segments', segments });
+function scoreSegments(
+  rows: readonly Sample[],
+  base: Analysis,
+  segments: Draft,
+  maxErrorPx: number,
+): Segments {
+  // Playback reads only the selected model.
+  const plan = playback({ ...base, selected: 'segments', segments } as MotionFit);
   const replay = rows.map(({ ms }) => ({ ms, px: samplePlayback(plan, ms - base.startMs) }));
   const score = compareMotion(rows, replay);
   if (score.maxErrorPx > maxErrorPx) return refuse('segment-residual');
@@ -811,8 +964,15 @@ function scoreSegments(rows, base, segments, maxErrorPx) {
 // Consider a partial first level only if the preceding movement
 // independently predicts its position. Preserve the original brackets
 // and report the inferred position separately from retained samples.
-function refineStepEntry(rows, base, measured, missing, source, leadingHold) {
-  const joins = new Set();
+function refineStepEntry(
+  rows: readonly Sample[],
+  base: Analysis,
+  measured: number[],
+  missing: number[] | undefined,
+  source: SourceRead | undefined,
+  leadingHold: number | undefined,
+) {
+  const joins = new Set<number>();
   const split = timedParts(rows, base, measured, missing, source, leadingHold, joins);
   if (split?.status !== 'segmented' || joins.size !== 1 || split.parts.length >= 128) return null;
   const [ms] = joins;
@@ -840,22 +1000,35 @@ function refineStepEntry(rows, base, measured, missing, source, leadingHold) {
     : null;
 }
 
-function heldPart(startMs, endMs, px) {
-  return { startMs, durationMs: endMs - startMs, fromPx: px, toPx: px, selected: 'hold', hold: { css: 'linear' } };
+function heldPart(startMs: number, endMs: number, px: number): Extract<Part, { selected: 'hold' }> {
+  return {
+    startMs,
+    durationMs: endMs - startMs,
+    fromPx: px,
+    toPx: px,
+    selected: 'hold',
+    hold: { css: 'linear' },
+  };
 }
 
 // A split can leave just one observation on the flat side of a
 // missing marker. Require a second equal reading across the split
 // and an independent prediction from the moving side.
-function plateauJoin(rows, part, range, times, maxErrorPx) {
+function plateauJoin(
+  rows: readonly Sample[],
+  part: LinearPart,
+  range: Ranges['ranges'][number],
+  times: readonly number[],
+  maxErrorPx: number,
+): Joined | null {
   const { startIndex, endIndex } = range;
   const leading = times[0] < rows[startIndex + 1].ms ? times[0] : undefined;
-  const trailing = times.at(-1) > rows[endIndex - 1].ms ? times.at(-1) : undefined;
+  const trailing = times.at(-1)! > rows[endIndex - 1].ms ? times.at(-1) : undefined;
   if ([leading, trailing].filter((ms) => ms !== undefined).length !== times.length) return null;
   const joined = approachHold(rows, part, range, maxErrorPx, { leading, trailing });
   if (!joined) return null;
   const last = endIndex - startIndex;
-  const parts = [joined.curve];
+  const parts: Part[] = [joined.curve];
   const ranges = [{ startIndex: 0, endIndex: last }];
   if (leading !== undefined) {
     parts.unshift(heldPart(rows[startIndex].ms, leading, rows[startIndex].px));
@@ -864,7 +1037,7 @@ function plateauJoin(rows, part, range, times, maxErrorPx) {
   }
   if (trailing !== undefined) {
     parts.push(heldPart(trailing, rows[endIndex].ms, rows[endIndex].px));
-    ranges.at(-1).endIndex--;
+    ranges.at(-1)!.endIndex--;
     ranges.push({ startIndex: last, endIndex: last });
   }
   return { parts, ranges, estimates: joined.estimates };
@@ -874,16 +1047,21 @@ function plateauJoin(rows, part, range, times, maxErrorPx) {
 // continuous tracks, look for additional joins inside each fallback.
 // For mixed staircases require an independent time for the missing
 // join. Preserve the other parts and their original jump brackets.
-function refineParts(rows, base, split, missing) {
+function refineParts(
+  rows: readonly Sample[],
+  base: Analysis,
+  split: Segmented,
+  missing?: number[],
+): Segmented {
   const reasons = new Set(split.reasons);
-  const corners = [];
-  const parts = [],
-    ranges = [],
-    estimates = [];
+  const corners: Array<{ i: number; samples: readonly Sample[]; part: LinearPart; joined: Joined }> = [];
+  const parts: Part[] = [],
+    ranges: Ranges['ranges'] = [],
+    estimates: SourceEstimate[] = [];
   for (const [i, part] of split.parts.entries()) {
     const range = split.ranges[i];
     const { startIndex: start, endIndex: end } = range;
-    let joined;
+    let joined: Joined | null | undefined;
     if (
       part.selected === 'linear' &&
       part.linear.stops.length > 2 &&
@@ -896,8 +1074,8 @@ function refineParts(rows, base, split, missing) {
         const local = { ...part, maxErrorPx: base.maxErrorPx, pixelStep: base.pixelStep };
         joined = estimateKeyframes(samples, local) ?? estimateLegs(samples, local);
         if (joined) {
-          for (const reason of joined.reasons) reasons.add(reason);
-          if (joined.parts.length === 2 && joined.reasons.includes('estimated-clock-linear'))
+          for (const reason of joined.reasons!) reasons.add(reason);
+          if (joined.parts.length === 2 && joined.reasons!.includes('estimated-clock-linear'))
             corners.push({ i, samples, part, joined });
         }
       } else if (times?.length) {
@@ -920,7 +1098,7 @@ function refineParts(rows, base, split, missing) {
       ranges.push(range);
       continue;
     }
-    if (missing) estimates.push(...joined.estimates);
+    if (missing) estimates.push(...joined.estimates!);
     parts.push(...joined.parts);
     for (const r of joined.ranges)
       ranges.push({ startIndex: r.startIndex + start, endIndex: r.endIndex + start });
@@ -934,7 +1112,7 @@ function refineParts(rows, base, split, missing) {
     missing ? base.maxErrorPx : Math.min(0.03, base.maxErrorPx),
   );
   if (refined.status !== 'segmented') return split;
-  const improves = (fit) => fit.maxErrorPx <= split.maxErrorPx && fit.rmsePx <= split.rmsePx;
+  const improves = (fit: Segmented) => fit.maxErrorPx <= split.maxErrorPx && fit.rmsePx <= split.rmsePx;
   if (missing || improves(refined)) return refined;
   if (!corners.length) return split;
   const preserved = split.parts.slice();
@@ -958,30 +1136,60 @@ function refineParts(rows, base, split, missing) {
 // A tiny nonzero displacement beside a plateau can bend the entire
 // approach. Fit only between measured moving endpoints and keep each
 // short connector explicit. This does not locate a missing keyframe.
-function nearLevelApproach(rows, base, split, measured) {
+function nearLevelApproach(
+  rows: readonly Sample[],
+  base: Analysis,
+  split: Segmented,
+  measured: readonly number[],
+) {
   const { parts, ranges } = split;
   const i = parts[0].selected === 'hold' ? 1 : 0;
-  const part = parts[i], step = parts[i + 1];
-  if (!measured.length || !split.jumpBrackets?.length || parts.length > 126 ||
-      part?.selected !== 'linear' || part.linear.stops.length <= 2 ||
-      step?.selected !== 'steps' || step.steps.css !== 'steps(1, end)') return null;
+  const part = parts[i],
+    step = parts[i + 1];
+  if (
+    !measured.length ||
+    !split.jumpBrackets?.length ||
+    parts.length > 126 ||
+    part?.selected !== 'linear' ||
+    part.linear.stops.length <= 2 ||
+    step?.selected !== 'steps' ||
+    step.steps.css !== 'steps(1, end)'
+  )
+    return null;
   const { startIndex: a, endIndex: b } = ranges[i];
-  const first = rows[a], last = rows[b], dy = last.px - first.px;
-  if (b - a < 9 || b - a > 193 || part.startMs !== first.ms || step.startMs !== last.ms ||
-      rows[b + 1]?.px !== last.px || measured.at(-1) <= last.ms ||
-      measured.some(ms => first.ms < ms && ms < last.ms)) return null;
+  const first = rows[a],
+    last = rows[b],
+    dy = last.px - first.px;
+  if (
+    b - a < 9 ||
+    b - a > 193 ||
+    part.startMs !== first.ms ||
+    step.startMs !== last.ms ||
+    rows[b + 1]?.px !== last.px ||
+    measured.at(-1)! <= last.ms ||
+    measured.some((ms) => first.ms < ms && ms < last.ms)
+  )
+    return null;
   const tolerance = legTolerance(Math.abs(dy), base.maxErrorPx);
-  const leading = i === 1 && rows[a - 1]?.px === first.px && !measured.includes(first.ms) &&
+  const leading =
+    i === 1 &&
+    rows[a - 1]?.px === first.px &&
+    !measured.includes(first.ms) &&
     Math.abs(rows[a + 1].px - first.px) <= tolerance;
   const trailing = !measured.includes(last.ms) && Math.abs(last.px - rows[b - 1].px) <= tolerance;
   if (!leading && !trailing) return null;
-  for (let j = a + 1; j <= b; j++)
-    if ((rows[j].px - rows[j - 1].px) * dy <= 0) return null;
-  const start = a + Number(leading), end = b - Number(trailing);
+  for (let j = a + 1; j <= b; j++) if ((rows[j].px - rows[j - 1].px) * dy <= 0) return null;
+  const start = a + Number(leading),
+    end = b - Number(trailing);
   const cubic = nearLevelCubic(rows, start, end, tolerance, leading, trailing);
   if (!cubic) return null;
-  const replacement = [], spans = [];
-  for (const [left, right] of [[a, start], [start, end], [end, b]]) {
+  const replacement: Part[] = [],
+    spans: Ranges['ranges'] = [];
+  for (const [left, right] of [
+    [a, start],
+    [start, end],
+    [end, b],
+  ]) {
     if (left === right) continue;
     const { ms: startMs, px: fromPx } = rows[left];
     const span = { startMs, fromPx, durationMs: rows[right].ms - startMs, toPx: rows[right].px };
@@ -1000,20 +1208,25 @@ function nearLevelApproach(rows, base, split, measured) {
     reasons: [...split.reasons, 'independent-leg-easing', 'uncertain-hold-edge'],
   };
   const checked = scoreSegments(rows, base, candidate, Math.min(0.03, base.maxErrorPx));
-  return checked.status === 'segmented' && checked.maxErrorPx <= split.maxErrorPx && checked.rmsePx <= split.rmsePx
+  return checked.status === 'segmented' &&
+    checked.maxErrorPx <= split.maxErrorPx &&
+    checked.rmsePx <= split.rmsePx
     ? checked
     : null;
 }
 
 // A staircase can hide the departure of a preceding smooth leg.
 // Preserve the measured jumps and rescore the entire retained track.
-function refineDepartures(rows, base, split) {
-  const parts = [], ranges = [], departureBrackets = [];
+function refineDepartures(rows: readonly Sample[], base: Analysis, split: Segmented): Segmented {
+  const parts: Part[] = [],
+    ranges: Ranges['ranges'] = [],
+    departureBrackets: NonNullable<Segmented['departureBrackets']> = [];
   for (const [i, part] of split.parts.entries()) {
     const range = split.ranges[i];
-    const joined = part.selected === 'linear' && part.linear.stops.length > 2
-      ? estimateDepartureLeg(rows, part, range, base.maxErrorPx)
-      : null;
+    const joined =
+      part.selected === 'linear' && part.linear.stops.length > 2
+        ? estimateDepartureLeg(rows, part, range, base.maxErrorPx)
+        : null;
     if (!joined) {
       parts.push(part);
       ranges.push(range);
@@ -1027,10 +1240,14 @@ function refineDepartures(rows, base, split) {
     departureBrackets.push(bracket);
   }
   if (!departureBrackets.length || parts.length > 128) return split;
-  const reasons = [...new Set([...split.reasons, 'estimated-keyframes', 'independent-leg-easing', 'uncertain-hold-edge'])];
+  const reasons = [
+    ...new Set([...split.reasons, 'estimated-keyframes', 'independent-leg-easing', 'uncertain-hold-edge']),
+  ];
   const candidate = { ...split, parts, ranges, reasons, departureBrackets };
   const checked = scoreSegments(rows, base, candidate, base.maxErrorPx);
-  return checked.status === 'segmented' && checked.maxErrorPx <= split.maxErrorPx && checked.rmsePx <= split.rmsePx
+  return checked.status === 'segmented' &&
+    checked.maxErrorPx <= split.maxErrorPx &&
+    checked.rmsePx <= split.rmsePx
     ? checked
     : split;
 }
@@ -1038,9 +1255,14 @@ function refineDepartures(rows, base, split) {
 // A measured delay or a preceding smooth movement can leave a whole
 // staircase in the final linear fallback. Require the same plateau
 // coverage as a standalone held-end fit and retain every measured level.
-function heldTerminal(rows, base, segments, clock) {
-  const last = segments.parts.at(-1);
-  const { startIndex, endIndex } = segments.ranges.at(-1);
+function heldTerminal(
+  rows: readonly Sample[],
+  base: Analysis,
+  segments: Segmented,
+  clock: SourceRead,
+): Segmented {
+  const last = segments.parts.at(-1)!;
+  const { startIndex, endIndex } = segments.ranges.at(-1)!;
   if (
     last.selected !== 'linear' ||
     last.startMs !== clock.times.at(-2) ||
@@ -1066,33 +1288,37 @@ function heldTerminal(rows, base, segments, clock) {
     : segments;
 }
 
-function solve(track, maxErrorPx, validationOnly = false) {
+function solve(track: Recording, maxErrorPx: number | undefined, validationOnly = false): Solved {
   const { samples, pixelStep } = track;
   const spring = fitSpring(samples, { pixelStep, maxErrorPx });
   // A validated spring takes precedence over every scalar alternative. For
   // held-out predictions only, skip candidates the fold would discard.
   if (validationOnly && spring.status === 'approximation') {
+    // Fold prediction reads only these spring fields.
     return {
       selected: 'spring',
       spring,
       startMs: samples[0].ms,
       durationMs: spring.durationMs,
       fromPx: samples[0].px,
-      toPx: samples.at(-1).px,
-    };
+      toPx: samples.at(-1)!.px,
+    } as Solved;
   }
-  const base = (validationOnly ? analyzeFold : analyzeTrack)({ samples, pixelStep }, { maxErrorPx });
+  const base: Analysis = (validationOnly ? analyzeFold : analyzeTrack)(
+    { samples, pixelStep },
+    { maxErrorPx },
+  );
   if (track.sourceSpring) base.sourceSpring = track.sourceSpring;
-  let selected = base.selected,
-    selectionReason = base.selectionReason;
-  let segments = refuse('single-model');
+  let selected: MotionFit['selected'] = base.selected,
+    selectionReason: MotionFit['selectionReason'] = base.selectionReason;
+  let segments: Segments = refuse('single-model');
   if (spring.status === 'approximation') {
     selected = 'spring';
     selectionReason = 'observed-damped-oscillation';
   } else if (
     selected === 'linear' &&
     samples[0].px === samples[1].px &&
-    samples.at(-1).px === samples.at(-2).px
+    samples.at(-1)!.px === samples.at(-2)!.px
   ) {
     const steps = fitObservedPlateaus(samples, pixelStep, base.maxErrorPx);
     if (steps.status === 'approximation') {
@@ -1110,18 +1336,18 @@ function solve(track, maxErrorPx, validationOnly = false) {
     (selected === 'linear' || selected === 'steps') &&
     clock.times.length === 2 &&
     clock.times[0] === base.startMs &&
-    clock.times[1] === samples.at(-1).ms;
+    clock.times[1] === samples.at(-1)!.ms;
   const observed =
     !clock &&
     !track.keyframeTimesMs?.length &&
     base.startMs === 0 &&
     selected === 'linear' &&
     samples[1].px === samples[0].px &&
-    samples.at(-1).px !== samples.at(-2).px;
+    samples.at(-1)!.px !== samples.at(-2)!.px;
   if (!pixelStep && (wholeClock || observed)) {
     const seconds = samples.map(({ ms, px }) => ({ ms: (ms - base.startMs) / 1000, px }));
     let steps = fitSteps(seconds, { maxErrorPx: base.maxErrorPx });
-    if (steps.status === 'insufficient' && samples.at(-1).px === samples.at(-2).px)
+    if (steps.status === 'insufficient' && samples.at(-1)!.px === samples.at(-2)!.px)
       steps = fitObservedPlateaus(seconds, 0, base.maxErrorPx);
     if (
       steps.status === 'approximation' &&
@@ -1135,7 +1361,7 @@ function solve(track, maxErrorPx, validationOnly = false) {
   if (!selected || selected === 'linear') {
     let measured = track.keyframeTimesMs ?? [];
     const missing = track.sourceTimes?.filter((ms) => !measured.includes(ms));
-    let timed, leadingHold;
+    let timed: Segments | null | undefined, leadingHold: number | undefined;
     if (missing?.length && !pixelStep) {
       // A retained observation can bound a leading hold even if the
       // exact delay marker was omitted. Do not synthesize a sample.
@@ -1160,7 +1386,7 @@ function solve(track, maxErrorPx, validationOnly = false) {
           measured = [...measured, last].sort((a, b) => a - b);
         }
       }
-      const joined = sourceLegs(samples, base, track.sourceTimes);
+      const joined = sourceLegs(samples, base, track.sourceTimes!);
       if (joined) timed = scoreSegments(samples, base, joined, base.maxErrorPx);
       if (timed?.status !== 'segmented')
         timed = timedParts(samples, base, measured, missing, track.sourceClock, leadingHold);
@@ -1184,7 +1410,7 @@ function solve(track, maxErrorPx, validationOnly = false) {
       timed = estimateStepTail(samples, base, timed) ?? timed;
     if (!clock && !track.sourceTimes && !pixelStep && timed?.status === 'segmented') {
       const refined = markedArrival(samples, base, timed, measured) ?? refineDepartures(samples, base, timed);
-      timed = refined === timed ? nearLevelApproach(samples, base, timed, measured) ?? timed : refined;
+      timed = refined === timed ? (nearLevelApproach(samples, base, timed, measured) ?? timed) : refined;
     }
     segments = timed?.status === 'segmented' ? timed : segmentPlan(samples, base);
     if (!clock && !track.sourceTimes && !measured.length && timed?.status !== 'segmented')
@@ -1215,41 +1441,42 @@ function solve(track, maxErrorPx, validationOnly = false) {
     }
   }
   if (selected === 'linear' && !pixelStep)
-    base.linear = refineArc(samples, base.linear, Math.min(0.5, base.maxErrorPx));
-  const fit = { ...base, selected, selectionReason, spring, segments };
+    base.linear = refineArc(samples, base.linear as LinearModel, Math.min(0.5, base.maxErrorPx));
+  const fit: Solved = { ...base, selected, selectionReason, spring, segments };
   const completion = clock?.clock.completion;
   if (completion && !pixelStep && (selected === 'segments' || selected === 'steps') && base.startMs === 0) {
-    const last = selected === 'segments' ? segments.parts.at(-1) : fit;
+    // Both a steps part and a steps fit carry the fields read below.
+    const last = (selected === 'segments' ? segments.parts!.at(-1) : fit) as StepsPart;
     const at = completion.afterMs;
     if (
       last.selected === 'steps' &&
       last.steps.css === 'steps(' + last.steps.count + ', end)' &&
       last.durationMs / last.steps.count > jumpResolutionMs &&
-      samples.at(-1).ms - samples.at(-2).ms <= jumpResolutionMs &&
-      samples.at(-2).px === samples.at(-3).px &&
-      samples.at(-2).ms < at &&
+      samples.at(-1)!.ms - samples.at(-2)!.ms <= jumpResolutionMs &&
+      samples.at(-2)!.px === samples.at(-3)!.px &&
+      samples.at(-2)!.ms < at &&
       // Use the validated endpoint projection, including exact seconds round trips.
-      at < samples.at(-1).ms &&
-      samples.at(-1).ms === clock.times.at(-1) &&
-      last.startMs + last.durationMs === samples.at(-1).ms
+      at < samples.at(-1)!.ms &&
+      samples.at(-1)!.ms === clock.times.at(-1) &&
+      last.startMs + last.durationMs === samples.at(-1)!.ms
     )
       fit.sourceCompletionMs = at;
   }
   return fit;
 }
 
-const signature = (r) =>
+const signature = (r: Solved) =>
   r.selected === 'segments'
-    ? 'segments/' + r.segments.parts.map((p) => p.selected).join('/')
+    ? 'segments/' + r.segments.parts!.map((p) => p.selected).join('/')
     : r.selected === 'steps'
-      ? 'steps/' + r.steps.css
+      ? 'steps/' + (r.steps as StepsModel).css
       : r.selected;
 
 // Endpoint plateaus can dominate the pooled RMSE. This subset is descriptive
 // only. Interior holds and reversals can also have non-endpoint positions.
-function nonEndpointScore(held, predicted, full) {
-  const observed = [],
-    replayed = [];
+function nonEndpointScore(held: readonly Sample[], predicted: readonly Sample[], full: Solved) {
+  const observed: Sample[] = [],
+    replayed: Sample[] = [];
   for (const [i, point] of held.entries()) {
     if (point.px === full.fromPx || point.px === full.toPx) continue;
     observed.push(point);
@@ -1266,25 +1493,25 @@ function nonEndpointScore(held, predicted, full) {
 
 // Two fits can have the same part types but put the join at very different
 // times. Use the original observation gap as a scale, never a tunable offset.
-function boundariesVary(rows, full, fold) {
-  const estimated = (fit) =>
-    fit.selected === 'segments' && fit.segments.reasons.includes('independent-leg-easing');
+function boundariesVary(rows: readonly Sample[], full: Solved, fold: Solved) {
+  const estimated = (fit: Solved) =>
+    fit.selected === 'segments' && fit.segments.reasons!.includes('independent-leg-easing');
   if (full.selected !== 'segments') return false;
   // An omitted measured join may be re-estimated at effectively the
   // same time. Compare the actual displacement on the original clock.
   if (!estimated(fold)) return estimated(full);
-  if (full.segments.parts.length !== fold.segments.parts.length) return true;
-  return full.segments.parts.some((part, i) => {
+  if (full.segments.parts!.length !== fold.segments.parts!.length) return true;
+  return full.segments.parts!.some((part, i) => {
     if (!i) return false;
-    const right = full.segments.ranges[i].startIndex;
+    const right = full.segments.ranges![i].startIndex;
     const gap = rows[right].ms - rows[right - 1].ms;
-    return Math.abs(part.startMs - fold.segments.parts[i].startMs) > gap / 10;
+    return Math.abs(part.startMs - fold.segments.parts![i].startMs) > gap / 10;
   });
 }
 
 // A source grid constrains periods. It cannot identify which side of
 // a discontinuity the runtime displayed at the missing timestamp.
-function timingReport(fit, times, measured) {
+function timingReport(fit: Solved, times: readonly number[], measured?: readonly number[]): SourceTiming {
   const missingTimesMs = times.filter((ms) => !measured?.includes(ms));
   const estimates = fit.segments?.estimates ?? [];
   const gridTimesMs = fit.segments?.gridTimesMs ?? [];
@@ -1301,19 +1528,27 @@ function timingReport(fit, times, measured) {
 
 // Run the original folds first. Reuse their models only when the second
 // pass has exactly the same timestamps and training positions.
-export function validateFolds(track, full, sourceTimes, shared) {
+export function validateFolds(
+  track: Recording,
+  full: Solved,
+  sourceTimes?: number[],
+  shared?: Solved[],
+): Validation {
   const { samples, pixelStep } = track;
-  const insufficient = (reason) => ({ status: 'insufficient', reasons: [reason] });
+  const insufficient = (reason: string) => ({ status: 'insufficient' as const, reasons: [reason] });
   if (!full.selected) return insufficient('no-fit');
   if (samples.length < validationMinimum) return insufficient('too-few-validation-points');
-  const folds = [],
-    missing = [],
-    held = [],
-    predicted = [];
-  const sparse = (fit) => fit.segments?.parts?.some((p) => p.cubic?.reasons?.includes('sparse-leg'));
-  const competing = (fit) => fit.segments?.reasons?.includes('multiple-join-candidates');
-  const returning = (fit) => fit.segments?.reasons?.includes('internal-return');
-  const uncertain = (fit) => fit.segments?.reasons?.includes('uncertain-hold-edge');
+  const folds: ValidationFold[] = [],
+    missing: Array<{ phase: number; sampleCount: number; segmentReason: string }> = [],
+    held: Sample[] = [],
+    predicted: Sample[] = [];
+  const sparse = (fit: Solved) =>
+    fit.segments?.parts?.some((p) =>
+      (p as Partial<Extract<Part, { selected: 'cubic' }>>).cubic?.reasons?.includes('sparse-leg'),
+    );
+  const competing = (fit: Solved) => fit.segments?.reasons?.includes('multiple-join-candidates');
+  const returning = (fit: Solved) => fit.segments?.reasons?.includes('internal-return');
+  const uncertain = (fit: Solved) => fit.segments?.reasons?.includes('uncertain-hold-edge');
   let internalReturn = returning(full);
   let uncertainEdge = uncertain(full);
   let ambiguousJoin = competing(full);
@@ -1325,8 +1560,8 @@ export function validateFolds(track, full, sourceTimes, shared) {
     overBudgetInsideBracket = 0,
     widestBracketMs = 0;
   for (let phase = 0; phase < 3; phase++) {
-    const train = [],
-      test = [];
+    const train: Sample[] = [],
+      test: Sample[] = [];
     for (const [i, r] of samples.entries()) {
       (i && i < samples.length - 1 && i % 3 === phase ? test : train).push(r);
     }
@@ -1337,7 +1572,8 @@ export function validateFolds(track, full, sourceTimes, shared) {
       solve(
         {
           samples: train,
-          fineTimes: track.fineTimes && new Set(train.filter((r) => track.fineTimes.has(r.ms)).map((r) => r.ms)),
+          fineTimes:
+            track.fineTimes && new Set(train.filter((r) => track.fineTimes!.has(r.ms)).map((r) => r.ms)),
           pixelStep,
           keyframeTimesMs,
           sourceTimes,
@@ -1346,9 +1582,9 @@ export function validateFolds(track, full, sourceTimes, shared) {
         full.maxErrorPx,
         true,
       );
-    if (shared && !sourceTimes && track.sourceTimes.length === keyframeTimesMs.length) shared[phase] = fit;
+    if (shared && !sourceTimes && track.sourceTimes!.length === keyframeTimesMs!.length) shared[phase] = fit;
     if (!fit.selected) {
-      missing.push({ phase, sampleCount: test.length, segmentReason: fit.segments.reason });
+      missing.push({ phase, sampleCount: test.length, segmentReason: fit.segments.reason! });
       continue;
     }
     if (returning(fit)) internalReturn = true;
@@ -1360,11 +1596,16 @@ export function validateFolds(track, full, sourceTimes, shared) {
       fit.selected === 'spring' &&
       full.selected === 'spring' &&
       ['decayPerSecond', 'dampedFrequencyPerSecond'].some(
-        (key) => Math.abs(fit.spring[key] / full.spring[key] - 1) > 0.05,
+        (key) =>
+          Math.abs(
+            (fit.spring as SpringModel)[key as 'decayPerSecond'] /
+              (full.spring as SpringModel)[key as 'decayPerSecond'] -
+              1,
+          ) > 0.05,
       )
     )
       springDrift = true;
-    const plan = playback(fit);
+    const plan = playback(fit as MotionFit);
     const prediction = test.map(({ ms }) => ({ ms, px: samplePlayback(plan, ms - fit.startMs) }));
     const score = compareMotion(test, prediction);
     // Use only the fold's own brackets. Both endpoint values are known,
@@ -1386,7 +1627,7 @@ export function validateFolds(track, full, sourceTimes, shared) {
     folds.push({
       phase,
       ...(sourceTimes ? { timing: timingReport(fit, sourceTimes, keyframeTimesMs) } : {}),
-      model: signature(fit),
+      model: signature(fit)!,
       sampleCount: test.length,
       rmsePx: score.rmsePx,
       maxErrorPx: score.maxErrorPx,
@@ -1406,7 +1647,7 @@ export function validateFolds(track, full, sourceTimes, shared) {
       },
     };
   }
-  const byTime = (a, b) => a.ms - b.ms;
+  const byTime = (a: Sample, b: Sample) => a.ms - b.ms;
   const score = compareMotion(held.sort(byTime), predicted.sort(byTime));
   // Every third interior sample is withheld. Its two neighbors are retained
   // by that fold, even on an irregular clock.
@@ -1456,14 +1697,20 @@ export function validateFolds(track, full, sourceTimes, shared) {
 
 // Check the planned clocks before scoring either a supplied recording
 // or the independent observations from a seekable reference.
-export function prepareHoldout(training, observed, schedule) {
+export function prepareHoldout(
+  training: Sample[],
+  observed: Sample[] | null | undefined,
+  schedule?: Schedule,
+) {
   if (schedule !== undefined) {
     if (
       !observed ||
       !schedule ||
       typeof schedule !== 'object' ||
       Array.isArray(schedule) ||
-      Reflect.ownKeys(schedule).some((key) => key !== 'fit' && key !== 'holdout' && key !== 'maxGapMs' && key !== 'fineTimesMs')
+      Reflect.ownKeys(schedule).some(
+        (key) => key !== 'fit' && key !== 'holdout' && key !== 'maxGapMs' && key !== 'fineTimesMs',
+      )
     )
       throw new TypeError('A schedule requires fit and holdout clocks and observed holdout samples');
     matchSchedule(training, schedule.fit, 'schedule.fit');
@@ -1472,7 +1719,7 @@ export function prepareHoldout(training, observed, schedule) {
   if (!observed) return;
   const limit = schedule?.maxGapMs;
   const gaps = limit === undefined ? null : gapCoverage(training, observed, limit);
-  return (fit) => ({
+  return (fit: Solved) => ({
     ...scoreHoldout(fit, training, observed, gaps),
     ...(gaps ? { gaps } : {}),
     scheduleChecked: schedule !== undefined,
@@ -1481,10 +1728,15 @@ export function prepareHoldout(training, observed, schedule) {
 
 // Score only after selection. The extra observations can expose a miss, but
 // cannot move the clock, tune a parameter, or replace the chosen model.
-function scoreHoldout(fit, training, observed, gaps) {
+function scoreHoldout(
+  fit: Solved,
+  training: Sample[],
+  observed: Sample[],
+  gaps: Holdout['gaps'] | null,
+): Holdout {
   const coverage = scanIntervals(training, observed);
-  if (!fit.selected) return { status: 'no-fit', ...coverage, comparison: null };
-  const plan = playback(fit);
+  if (!fit.selected) return { status: 'no-fit', ...coverage, comparison: null } as Holdout;
+  const plan = playback(fit as MotionFit);
   const predicted = observed.map(({ ms }) => ({ ms, px: samplePlayback(plan, ms - fit.startMs) }));
   const comparison = compareMotion(observed, predicted);
   const status =
@@ -1493,7 +1745,7 @@ function scoreHoldout(fit, training, observed, gaps) {
       : gaps?.overLimit || coverage.coveredIntervals < coverage.intervalCount
         ? 'partial'
         : 'within-budget';
-  const result = { status, ...coverage, comparison };
+  const result = { status, ...coverage, comparison } as Holdout;
   if (status === 'over-budget') {
     const brackets = fit.segments.jumpBrackets ?? [];
     let total = 0,
@@ -1503,12 +1755,16 @@ function scoreHoldout(fit, training, observed, gaps) {
       total++;
       if (brackets.some(({ before, after }) => before.ms < ms && ms < after.ms)) insideJumpBrackets++;
     }
-    result.misses = { total, insideJumpBrackets, outsideJumpBrackets: total - insideJumpBrackets };
+    (result as Extract<Holdout, { status: 'over-budget' }>).misses = {
+      total,
+      insideJumpBrackets,
+      outsideJumpBrackets: total - insideJumpBrackets,
+    };
   }
   return result;
 }
 
-const optionsAllowed = new Set([
+const optionsAllowed = new Set<string | symbol>([
   'keyframeTimesMs',
   'sourceKeyframeTimesMs',
   'sourceClock',
@@ -1521,27 +1777,27 @@ const optionsAllowed = new Set([
 ]);
 
 /** Fit a full recording and retain the uncertainty of the measured clock. */
-export function fitMotion(input, options = {}) {
+export function fitMotion(input: unknown, options: FitOptions = {}): MotionFit {
   return fitRecording(input, options, false);
 }
 
 // Acquisition uses independent bracket estimates until all reads are fixed.
-export function fitForSampling(input, options) {
+export function fitForSampling(input: unknown, options: FitOptions) {
   return fitRecording(input, options, true);
 }
 
-function fitRecording(input, options, provisional) {
+function fitRecording(input: unknown, options: FitOptions, provisional: boolean): MotionFit {
   if (!options || typeof options !== 'object' || Array.isArray(options))
     throw new TypeError('Motion options must be an object');
   for (const key of Reflect.ownKeys(options))
     if (!optionsAllowed.has(key)) throw new TypeError('Unknown motion option ' + String(key));
   const { axis, maxErrorPx, validate: check = true, holdout, schedule } = options;
   if (typeof check !== 'boolean') throw new TypeError('validate must be a boolean');
-  const track = readTrack(input, { axis });
+  const track: Recording = readTrack(input, { axis });
   if (options.sourceClock !== undefined) {
     if (options.sourceKeyframeTimesMs !== undefined || options.keyframeTimesMs !== undefined)
       throw new TypeError('Use sourceClock without other keyframe options');
-    track.sourceClock = readSourceClock(options.sourceClock, track.samples.at(-1).ms, track.samples[0].ms);
+    track.sourceClock = readSourceClock(options.sourceClock, track.samples.at(-1)!.ms, track.samples[0].ms);
   }
   const source = options.sourceKeyframeTimesMs !== undefined || !!track.sourceClock;
   if (source && options.keyframeTimesMs !== undefined)
@@ -1549,10 +1805,11 @@ function fitRecording(input, options, provisional) {
   if (options.keyframeTimesMs !== undefined || source) {
     const inputTimes =
       track.sourceClock?.times ?? (source ? options.sourceKeyframeTimesMs : options.keyframeTimesMs);
-    const times = Array.isArray(inputTimes) && inputTimes.length <= 129 ? Array.from(inputTimes) : null;
+    const times: number[] | null =
+      Array.isArray(inputTimes) && inputTimes.length <= 129 ? Array.from(inputTimes) : null;
     const clock = new Set(track.samples.map((r) => r.ms));
     const start = track.samples[0].ms,
-      end = track.samples.at(-1).ms;
+      end = track.samples.at(-1)!.ms;
     if (
       !times ||
       times.length > 129 ||
@@ -1578,18 +1835,31 @@ function fitRecording(input, options, provisional) {
   const supplied = recorded === undefined ? options.fineTimesMs : recorded;
   if (supplied !== undefined) {
     const explicit = options.fineTimesMs;
-    if (recorded !== undefined && explicit !== undefined &&
-        (!Array.isArray(recorded) || !Array.isArray(explicit) || explicit.length !== recorded.length ||
-          !recorded.every((ms, i) => explicit[i] === ms)))
+    if (
+      recorded !== undefined &&
+      explicit !== undefined &&
+      (!Array.isArray(recorded) ||
+        !Array.isArray(explicit) ||
+        explicit.length !== recorded.length ||
+        !recorded.every((ms, i) => explicit[i] === ms))
+    )
       throw new RangeError('Conflicting fineTimesMs in options and schedule');
-    const times = Array.isArray(supplied) && supplied.length <= track.samples.length ? Array.from(supplied) : null;
+    const times: number[] | null =
+      Array.isArray(supplied) && supplied.length <= track.samples.length ? Array.from(supplied) : null;
     const interior = new Set(track.samples.slice(1, -1).map((r) => r.ms));
     if (source || track.keyframeTimesMs?.length || !times || !times.every((ms) => interior.delete(ms)))
       throw new RangeError('Expected distinct interior fineTimesMs without timing hints');
     if (times.length) track.fineTimes = new Set(times);
   }
   const observed = holdout === undefined ? null : readTrack(holdout, { axis });
-  if (observed && !axis && input.axis && holdout.axis && input.axis !== holdout.axis)
+  type Axial = { axis?: unknown };
+  if (
+    observed &&
+    !axis &&
+    (input as Axial).axis &&
+    (holdout as Axial).axis &&
+    (input as Axial).axis !== (holdout as Axial).axis
+  )
     throw new RangeError('Different observed axes');
   if (observed && track.samples[0].subjectKey !== observed.samples[0].subjectKey)
     throw new RangeError('Fit and holdout must have the same subjectKey');
@@ -1605,31 +1875,32 @@ function fitRecording(input, options, provisional) {
   if (acquisition) track.samples = track.samples.map(({ ms, px }) => ({ ms, px }));
   if (provisional) track.provisional = true;
   const fit = solve(track, maxErrorPx);
-  const shared = source && !track.sourceClock ? [] : undefined;
-  const result = {
-    ...fit,
+  const shared: Solved[] | undefined = source && !track.sourceClock ? [] : undefined;
+  const result: MotionFit = {
+    ...(fit as Omit<Solved, 'segments'> & Pick<MotionFit, 'segments'>),
     validation: check ? validateFolds(track, fit, undefined, shared) : { status: 'unchecked', reasons: [] },
   };
   if (fit.selected === 'steps') {
-    const cuts = stepClockAmbiguity(track.samples, fit);
+    const cuts = stepClockAmbiguity(track.samples, fit as Parameters<typeof stepClockAmbiguity>[1]);
     if (cuts.length) result.stepClockAmbiguity = cuts;
   }
   if (source)
     result.sourceTiming = {
       ...(track.sourceClock ? { clock: track.sourceClock.clock } : {}),
-      ...timingReport(fit, track.sourceTimes, track.keyframeTimesMs),
+      ...timingReport(fit, track.sourceTimes!, track.keyframeTimesMs),
       validation: check
         ? validateFolds(track, fit, track.sourceTimes, shared)
         : { status: 'unchecked', reasons: [] },
     };
   if (track.sourceClock && fit.selected === 'segments' && fit.startMs === 0) {
-    const cuts = sourceStepAmbiguity(track.samples, fit.segments, track.sourceClock);
-    if (cuts.length) result.sourceTiming.stepClockAmbiguity = cuts;
+    const cuts = sourceStepAmbiguity(track.samples, fit.segments as Segmented, track.sourceClock);
+    if (cuts.length) result.sourceTiming!.stepClockAmbiguity = cuts;
   }
   if (score) result.holdout = score(fit);
   if (acquisition) {
     result.acquisition = acquisition;
-    if (score) auditReadbacks(acquisition, track.samples, observed.samples, schedule?.maxGapMs, result.holdout);
+    if (score)
+      auditReadbacks(acquisition, track.samples, observed!.samples, schedule?.maxGapMs, result.holdout!);
   }
   return result;
 }

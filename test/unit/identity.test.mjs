@@ -8,7 +8,7 @@ import {
   splitMotion,
   readTrack,
   fitMotion,
-} from '../../packages/motion-fit/src/index.js';
+} from '../../packages/motion-fit/dist/module/index.js';
 
 const track = () =>
   Array.from({ length: 81 }, (_, i) => ({ ms: i * 10, px: i + Math.sin(i / 8), subjectKey: 'card-a' }));
@@ -69,7 +69,7 @@ test('numeric, missing observation, time order and conflicting clock remain reje
   }
 });
 
-const { explainFit } = await import('../../packages/motion-fit/src/index.js');
+const { explainFit } = await import('../../packages/motion-fit/dist/module/index.js');
 const measured = () =>
   Array.from({ length: 21 }, (_, i) => ({ ms: i * 20, px: i * 2, readbackMs: i * 20, resolutionMs: 1 }));
 const independent = () =>

@@ -1,32 +1,36 @@
+import type { Sample, SpringFit } from './types.js';
 import { sampleRange, refuse } from './samples.js';
 import { fitLinear, measureStops } from './linear.js';
 
+type Trial = { a: number; b: number; distance: number; loss: number };
+type CacheKey = number | null;
+
 // Unit response to a fixed equilibrium with zero initial velocity. Angular
 // frequencies are in radians per second. No time offset or mass is fitted.
-function response(t, decay, frequency) {
+function response(t: number, decay: number, frequency: number) {
   const phase = frequency * t;
   return 1 - Math.exp(-decay * t) * (Math.cos(phase) + (decay / frequency) * Math.sin(phase));
 }
 
 // At each decay and frequency the best displacement is a scalar projection.
 // Keep the measured origin fixed, including on integer pixel tracks.
-function search(times, values, seed) {
+function search(times: number[], values: number[], seed: number) {
   const basis = new Float64Array(times.length);
   // Each refinement probes nearby frequencies at the same decay and vice versa.
   // Cache four exact values per parameter for this track only (at most 384 KiB).
   const frequencies = Array.from({ length: 4 }, () => ({
-    key: null,
+    key: null as CacheKey,
     sin: new Float64Array(times.length),
     cos: new Float64Array(times.length),
   }));
   const decays = Array.from({ length: 4 }, () => ({
-    key: null,
+    key: null as CacheKey,
     exp: new Float64Array(times.length),
   }));
   let nextFrequency = 0,
     nextDecay = 0;
-  function evaluate(a, b) {
-    if (a < 0.02 || a > 40 || b < 0.2 || b > 100) return { loss: Infinity };
+  function evaluate(a: number, b: number): Trial {
+    if (a < 0.02 || a > 40 || b < 0.2 || b > 100) return { loss: Infinity } as Trial;
     let trig = frequencies.find((entry) => entry.key === b);
     if (!trig) {
       trig = frequencies[nextFrequency++ % frequencies.length];
@@ -56,9 +60,9 @@ function search(times, values, seed) {
     for (let i = 0; i < times.length; i++) loss += (values[i] - distance * basis[i]) ** 2;
     return { a, b, distance, loss: Math.sqrt(loss / times.length) };
   }
-  const trials = [];
+  const trials: Trial[] = [];
   for (const ratio of [0.04, 0.08, 0.15, 0.24, 0.4, 0.65]) {
-    let best = { loss: Infinity };
+    let best = { loss: Infinity } as Trial;
     for (let i = -8; i <= 8; i++) {
       const trial = evaluate(seed * ratio, seed * (1 + i * 0.04));
       if (trial.loss < best.loss) best = trial;
@@ -103,7 +107,10 @@ function search(times, values, seed) {
 }
 
 /** Diagnose an observed underdamped step. Reject unresolved or aliased motion. */
-export function fitSpring(rows, { pixelStep = 0, maxErrorPx = 0.5 + pixelStep / 2 } = {}) {
+export function fitSpring(
+  rows: readonly Sample[],
+  { pixelStep = 0, maxErrorPx = 0.5 + pixelStep / 2 }: { pixelStep?: number; maxErrorPx?: number } = {},
+): SpringFit {
   if (!Number.isFinite(pixelStep) || pixelStep < 0 || pixelStep > 10) return refuse('invalid-pixel-step');
   if (!Number.isFinite(maxErrorPx) || maxErrorPx < 0) return refuse('invalid-error-limit');
   const range = sampleRange(rows, 40, pixelStep);
@@ -134,7 +141,7 @@ export function fitSpring(rows, { pixelStep = 0, maxErrorPx = 0.5 + pixelStep / 
     return refuse('unsettled-tail');
   const center = tail.reduce((a, b) => a + b, 0) / tail.length;
   const threshold = Math.max(0.25, amplitude * 0.004, 1.1 * pixelStep);
-  const crossings = [];
+  const crossings: number[] = [];
   let sign = 0,
     gap = 0;
   for (const [i, v] of values.entries()) {
@@ -168,7 +175,7 @@ export function fitSpring(rows, { pixelStep = 0, maxErrorPx = 0.5 + pixelStep / 
     ratio > 0.65
   )
     return refuse('unsupported-dynamics');
-  const predict = (t) => distance * response(t, a, b);
+  const predict = (t: number) => distance * response(t, a, b);
   const errors = times.map((t, i) => values[i] - predict(t));
   const peak = Math.max(...errors.map(Math.abs));
   const limit = Math.min(maxErrorPx, 0.5 + pixelStep / 2);

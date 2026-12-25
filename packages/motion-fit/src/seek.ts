@@ -1,3 +1,4 @@
+import type { MotionFit, Sample, SeekableOptions, SeekableResult, WindowFit } from './types.js';
 import { auditReadbacks, readbackLog } from './readback.js';
 import { playback, samplePlayback } from './playback.js';
 import { compareMotion } from './compare.js';
@@ -52,28 +53,41 @@ const sampleFields = new Set(['ms', 'px', 'gapBefore', 'reason', 'readbackMs', '
 
 const shortLegInteriorSamples = 12;
 
+type Row = Pick<Sample, 'ms' | 'px'>;
+type Segmented = Extract<MotionFit['segments'], { status: 'segmented' }>;
+// refine() records its bisection state on the measured gaps.
+type Gap = ReturnType<typeof stepGaps>[number] & { fixed?: number; ramp?: boolean };
+type JumpBrackets = NonNullable<Segmented['jumpBrackets']>;
+// Segment fields are only read after a check that the fit selected segments, or
+// are read as optional. The holdout score is attached before the result returns.
+type Fit = MotionFit & { segments: Segmented; holdout: NonNullable<MotionFit['holdout']> };
+
 // Keep each earlier check in its interval after a split. Only the
 // new interval without a scheduled observation needs a midpoint.
-function validationTimes(training, previous) {
+function validationTimes(training: Row[], previous: number[]) {
   let cursor = 0;
   return training
     .slice(1)
     .map((r, i) => (previous[cursor] < r.ms ? previous[cursor++] : midpoint(training[i].ms, r.ms)));
 }
 
-function followsChord(rows, maxErrorPx) {
-  const first = rows[0], last = rows.at(-1);
+function followsChord(rows: Row[], maxErrorPx: number) {
+  const first = rows[0],
+    last = rows.at(-1)!;
   const span = last.px - first.px;
-  return Number.isFinite(span) && rows.every(({ ms, px }) => {
-    const progress = (ms - first.ms) / (last.ms - first.ms);
-    return Math.abs(px - first.px - span * progress) <= maxErrorPx;
-  });
+  return (
+    Number.isFinite(span) &&
+    rows.every(({ ms, px }) => {
+      const progress = (ms - first.ms) / (last.ms - first.ms);
+      return Math.abs(px - first.px - span * progress) <= maxErrorPx;
+    })
+  );
 }
 
 // A periodic displacement can be zero at every seed and midpoint.
 // Vary the phase across the recording, keeping the new checks entirely
 // out of training. Retain the original midpoints even on a tight budget.
-function checkCadence(rows, diagnostics, spare, maxErrorPx, nested = false) {
+function checkCadence(rows: Row[], diagnostics: number[], spare: number, maxErrorPx: number, nested = false) {
   const slots = Math.min(16, rows.length - 1);
   const count = nested ? slots : Math.min(slots, spare);
   if (spare <= 0 || !followsChord(rows, maxErrorPx)) return;
@@ -103,7 +117,7 @@ function checkCadence(rows, diagnostics, spare, maxErrorPx, nested = false) {
 
 // A peak can fall between a seed and its midpoint. Cover both sides of
 // one isolated turn without letting the new observations steer the fit.
-function checkTurn(rows, diagnostics, spare) {
+function checkTurn(rows: Row[], diagnostics: number[], spare: number) {
   let turn = -1,
     direction = 0;
   for (let i = 1; i < rows.length; i++) {
@@ -120,9 +134,7 @@ function checkTurn(rows, diagnostics, spare) {
   // Finally bisect the inner gap on each side before the ordered holdout pass.
   for (const fraction of [1 / 3, 2 / 3, 1 / 6, 5 / 6, 1 / 4]) {
     if (spare < 2) break;
-    const pair = [turn - 1, turn + 1].map((i) =>
-      rows[turn].ms + fraction * (rows[i].ms - rows[turn].ms),
-    );
+    const pair = [turn - 1, turn + 1].map((i) => rows[turn].ms + fraction * (rows[i].ms - rows[turn].ms));
     if (
       pair.some(
         (ms) =>
@@ -141,7 +153,7 @@ function checkTurn(rows, diagnostics, spare) {
 // Fit constant acceleration to three moving readings. The nearer
 // crossing of the held value is a diagnostic time only. Use the
 // conjugate form of the quadratic formula for nearly linear motion.
-function curvedEdge(held, moving, next, third) {
+function curvedEdge(held: Row, moving: Row, next: Row, third: Row) {
   const first = (next.px - moving.px) / (next.ms - moving.ms);
   const second = (third.px - next.px) / (third.ms - next.ms);
   const a = (second - first) / (third.ms - moving.ms);
@@ -157,7 +169,7 @@ function curvedEdge(held, moving, next, third) {
 // Dividing two log ratios eliminates both K and p. The time ratio
 // decreases with the distance from the edge to the first moving row.
 // Use its root only to request a measurement inside the observed gap.
-function powerEdge(rows, direction) {
+function powerEdge(rows: Row[], direction: number) {
   const index = direction > 0 ? 0 : rows.length - 1;
   const rest = rows[index];
   let i = index;
@@ -173,7 +185,7 @@ function powerEdge(rows, direction) {
   const target = Math.log(u) / Math.log(v);
   const near = Math.abs(b.ms - a.ms),
     far = Math.abs(c.ms - a.ms);
-  const ratio = (x) => Math.log1p(near / x) / Math.log1p(far / x);
+  const ratio = (x: number) => Math.log1p(near / x) / Math.log1p(far / x);
   let lo = clockTolerance(a.ms),
     hi = Math.abs(rows[i - direction].ms - a.ms);
   if (!(ratio(lo) > target && target > ratio(hi))) return;
@@ -185,11 +197,11 @@ function powerEdge(rows, direction) {
   if (Math.log(u) < Math.log1p(near / hi)) return a.ms - direction * hi;
 }
 
-function checkRampEdges(rows, diagnostics, spare) {
+function checkRampEdges(rows: Row[], diagnostics: number[], spare: number) {
   // A ramp can leave a hold between the midpoint and either quarter.
   // Project the adjacent secant back to the held value only to choose
   // an independent check. Keep the original midpoint and quarter reads.
-  const curved = [];
+  const curved: number[] = [];
   let remaining = Math.min(16, spare);
   for (let i = 1; i < rows.length; i++) {
     if (remaining < 1) break;
@@ -207,10 +219,7 @@ function checkRampEdges(rows, diagnostics, spare) {
     const third = rows[forward ? i + 2 : i - 3];
     if (third && delta * (next.px - moving.px) > 0 && delta * (third.px - next.px) > 0) {
       const projected = curvedEdge(held, moving, next, third);
-      if (
-        projected - rows[i - 1].ms > tolerance &&
-        rows[i].ms - projected > tolerance
-      )
+      if (projected - rows[i - 1].ms > tolerance && rows[i].ms - projected > tolerance)
         curved.push(projected);
     }
     if (
@@ -236,9 +245,9 @@ function checkRampEdges(rows, diagnostics, spare) {
 // Subpixel staircases can pass all midpoint checks as a smooth ramp.
 // Sample both quarters of changes beside repeated levels. Prefer gaps
 // with measured plateaus on both sides. Never infer a jump from these.
-function checkLevels(rows, diagnostics, spare) {
-  const both = [],
-    one = [];
+function checkLevels(rows: Row[], diagnostics: number[], spare: number) {
+  const both: number[] = [],
+    one: number[] = [];
   for (let i = 1; i < rows.length; i++) {
     const a = rows[i - 1],
       b = rows[i];
@@ -267,19 +276,25 @@ function checkLevels(rows, diagnostics, spare) {
 // Short staircases can match a nominal grid at every midpoint while
 // changing slightly early or late. Check the two sides independently
 // of the value exactly at the discontinuity.
-function checkJumpSides(training, diagnostics, hints, spare, seedIntervals = Infinity) {
+function checkJumpSides(
+  training: Row[],
+  diagnostics: number[],
+  hints: number[],
+  spare: number,
+  seedIntervals = Infinity,
+) {
   const gaps = stepGaps(training, hints);
   if (gaps.length < 2) return;
   // A sustained final level contributes a full period without a
   // jump at the endpoint. Check its entry along with the earlier cuts.
-  const held = gaps.at(-1).right.ms !== hints[1];
+  const held = gaps.at(-1)!.right.ms !== hints[1];
   const count = gaps.length + Number(held);
   // A sparse single-leg recording has dedicated grid and tail checks.
   // Extend it only when seed intervals outnumber the proposed steps.
-  if (count >= seedIntervals || count > 64 || (held && gaps.at(-1).right.px !== training.at(-1).px)) return;
+  if (count >= seedIntervals || count > 64 || (held && gaps.at(-1)!.right.px !== training.at(-1)!.px)) return;
   const period = (hints[1] - hints[0]) / count;
   if (period <= 2 * jumpResolutionMs) return;
-  const checks = [];
+  const checks: { t: number; width: number }[] = [];
   // Even a partial set of side checks can disprove the grid. A wide
   // bracket suggests a diagnostic only, never a new fit position.
   const wide = gaps.some(({ left, right }) => right.ms - left.ms > jumpResolutionMs);
@@ -297,7 +312,7 @@ function checkJumpSides(training, diagnostics, hints, spare, seedIntervals = Inf
     if (left.ms - ms > slack || ms - right.ms > slack) return;
     const span = joinProbeSpan(ms);
     for (const t of [ms - span, ms + span]) {
-      const near = (time) => Math.abs(time - t) <= clockTolerance(t);
+      const near = (time: number) => Math.abs(time - t) <= clockTolerance(t);
       if (!training.some((r) => near(r.ms)) && !diagnostics.some(near))
         checks.push({ t, width: t < ms ? ms - left.ms : right.ms - ms });
     }
@@ -311,41 +326,32 @@ function checkJumpSides(training, diagnostics, hints, spare, seedIntervals = Inf
 // Repeated plateaus can hide an isolated level with just one reading.
 // Require a common displacement and measured support for the same
 // period on either side. The grid suggests times only, never positions.
-function shortStepSupport(rows, diagnostics) {
+function shortStepSupport(rows: Row[], diagnostics: number[]) {
   if (rows[0].px !== rows[1].px) return;
-  const changes = [];
+  const changes: number[] = [];
   for (let i = 1; i < rows.length; i++) {
     if (rows[i - 1].px !== rows[i].px) changes.push(i);
   }
   const first = rows[0],
-    end = rows.at(-1),
+    end = rows.at(-1)!,
     count = changes.length;
   if (count < 3 || count > 64 || changes.at(-1) !== rows.length - 1) return;
   const height = (end.px - first.px) / count;
   const period = (end.ms - first.ms) / count;
   if (!Number.isFinite(height) || Math.abs(height) <= 2 || period <= 2 * jumpResolutionMs) return;
-  const pending = [];
+  const pending: number[] = [];
   const widths = changes.map((i) => rows[i].ms - rows[i - 1].ms);
-  const narrow = (j) => j >= 0 && j < count && widths[j] <= jumpResolutionMs;
+  const narrow = (j: number) => j >= 0 && j < count && widths[j] <= jumpResolutionMs;
   for (const [j, i] of changes.entries()) {
     const left = rows[i - 1],
       right = rows[i];
     const cut = right === end ? end.ms : first.ms + (j + 1) * period;
-    if (
-      Math.abs(right.px - left.px - height) > Math.abs(height) * 1e-5 ||
-      cut < left.ms ||
-      cut > right.ms
-    )
+    if (Math.abs(right.px - left.px - height) > Math.abs(height) * 1e-5 || cut < left.ms || cut > right.ms)
       return;
     if (narrow(j)) continue;
     // The singleton may be on either side of the wide gap.
     const single = changes[j + 1] === i + 1 ? j : j - 1;
-    if (
-      !narrow(single - 1) ||
-      changes[single + 1] !== changes[single] + 1 ||
-      !narrow(single + 2)
-    )
-      return;
+    if (!narrow(single - 1) || changes[single + 1] !== changes[single] + 1 || !narrow(single + 2)) return;
     // Use the tighter neighboring bracket as a scale. Sample each
     // side in threes so existing folds retain their observations.
     const span = Math.min(widths[single - 1], widths[single + 2]);
@@ -383,10 +389,10 @@ function shortStepSupport(rows, diagnostics) {
 // A singleton followed by a double displacement can hide a whole
 // level before a terminal jump. Use the preceding measured staircase
 // to target reads, never to supply positions or to declare a cut.
-function missingTailPeriod(rows, start) {
-  const end = rows.at(-1),
-    last = rows.at(-2),
-    prior = rows.at(-3);
+function missingTailPeriod(rows: Row[], start: number) {
+  const end = rows.at(-1)!,
+    last = rows.at(-2)!,
+    prior = rows.at(-3)!;
   const height = last.px - prior.px;
   if (
     prior.px !== rows.at(-4)?.px ||
@@ -411,18 +417,19 @@ function missingTailPeriod(rows, start) {
 // One seed per plateau can hide every step. A clock conversion can
 // also put consecutive seeds on the same level and skip the next one.
 // Use this hypothesis only to request readings, never to assign positions.
-function staircaseSupport(rows, count, repeated, diagnostics, maxErrorPx) {
+function staircaseSupport(
+  rows: Row[],
+  count: number,
+  repeated: boolean,
+  diagnostics: number[],
+  maxErrorPx: number,
+) {
   const first = rows[0],
-    end = rows.at(-1);
+    end = rows.at(-1)!;
   const duration = end.ms - first.ms;
   const period = duration / count;
   const height = (end.px - first.px) / count;
-  if (
-    count > 64 ||
-    period <= 2 * jumpResolutionMs ||
-    !Number.isFinite(height) ||
-    Math.abs(height) <= 2
-  )
+  if (count > 64 || period <= 2 * jumpResolutionMs || !Number.isFinite(height) || Math.abs(height) <= 2)
     return;
   let lastConflict = -1,
     supportedInterval = false;
@@ -470,8 +477,8 @@ function staircaseSupport(rows, count, repeated, diagnostics, maxErrorPx) {
   // Seek twice on each side so a single omission retains a neighboring
   // value. Reuse prior reads in the adjoining quarter of each plateau.
   const protectedClock = [...diagnostics, ...rows.map((r) => r.ms)];
-  const pending = [];
-  const checks = [];
+  const pending: number[] = [];
+  const checks: number[] = [];
   const tick = Math.min(period / 24, jumpResolutionMs / 4);
   for (let i = 1; i <= count; i++) {
     const cut = first.ms + i * period;
@@ -513,12 +520,13 @@ function staircaseSupport(rows, count, repeated, diagnostics, maxErrorPx) {
 // Acquire the reference directly. Extra training points narrow a discontinuity
 // only when the measured value confirms one of its two neighboring levels.
 // Each additional training point reserves one more diagnostic measurement.
-export async function fitSeekableMotion(options) {
+export async function fitSeekableMotion(options: SeekableOptions): Promise<SeekableResult> {
   checkKeys(options, fields, 'seekable motion');
   const { expectedTimesMs, maxSamples, maxGapMs, maxErrorPx = 0.5, measure } = options;
   const { refineJumpTimes, refineRamps = false } = options;
   if (typeof refineRamps !== 'boolean') throw new TypeError('Expected boolean refineRamps');
-  if (refineJumpTimes !== undefined && typeof refineJumpTimes !== 'boolean') throw new TypeError('Expected boolean refineJumpTimes');
+  if (refineJumpTimes !== undefined && typeof refineJumpTimes !== 'boolean')
+    throw new TypeError('Expected boolean refineJumpTimes');
   if (maxGapMs !== undefined) checkGapLimit(maxGapMs);
   const independent = options.sourceClock === undefined ? null : readSourceClock(options.sourceClock);
   if (independent && (options.sourceKeyframeTimesMs !== undefined || options.keyframeTimesMs !== undefined))
@@ -581,11 +589,11 @@ export async function fitSeekableMotion(options) {
   // Fix the primary evaluation clock before measuring any positions.
   const reserved = times.slice(1).map((ms, i) => midpoint(times[i], ms));
 
-  const requestsMs = [];
+  const requestsMs: number[] = [];
   const native = readbackLog();
   const checkSubject = subjectGuard();
   let coarseClock = false;
-  async function read(ms) {
+  async function read(ms: number) {
     const row = await measure(ms);
     checkKeys(row, sampleFields, 'measurement');
     checkSubject(row.subjectKey);
@@ -599,21 +607,21 @@ export async function fitSeekableMotion(options) {
       throw new RangeError('Invalid position or mismatched clock at ' + ms + ' ms');
     const resolution = row.resolutionMs;
     native.record(ms, row.readbackMs, resolution);
-    if (resolution > clockTolerance(ms)) coarseClock = true;
+    if (resolution! > clockTolerance(ms)) coarseClock = true;
     requestsMs.push(ms);
     return { ms, px };
   }
 
-  const training = [];
+  const training: Row[] = [];
   for (const ms of times) training.push(await read(ms));
   // The keyframe itself reveals only one side of a jump. Read toward
   // the adjoining movement, preserving any plateau at the keyframe.
   // Leave room for an independent sample on both sides of every new read.
-  const extra = [],
-    joinProbes = [],
-    edgeProbes = [],
-    plateauProbes = [];
-  async function probeSide(ms, neighbor, span = joinProbeSpan(ms), log = joinProbes) {
+  const extra: Row[] = [],
+    joinProbes: SeekableResult['joinProbes'] = [],
+    edgeProbes: SeekableResult['joinProbes'] = [],
+    plateauProbes: SeekableResult['joinProbes'] = [];
+  async function probeSide(ms: number, neighbor: number, span = joinProbeSpan(ms), log = joinProbes) {
     const side = neighbor < ms ? 'before' : 'after';
     const delta = Math.min(span, Math.abs(neighbor - ms) / 4);
     if (training.length + extra.length >= capacity) {
@@ -679,21 +687,21 @@ export async function fitSeekableMotion(options) {
     )
       await probeSide(ms, next.ms, wider);
   }
-  const end = training.at(-1),
-    prev = training.at(-2);
-  if (hints.includes(end.ms) && prev.px === training.at(-3).px && Math.abs(end.px - prev.px) > 2)
+  const end = training.at(-1)!,
+    prev = training.at(-2)!;
+  if (hints.includes(end.ms) && prev.px === training.at(-3)!.px && Math.abs(end.px - prev.px) > 2)
     await probeSide(end.ms, prev.ms, jumpResolutionMs / 2);
   // A short plateau may have just one seed. Only investigate it beside
   // an observed plateau and between two matching displacements. Check
   // one quarter of a gap away, leaving the original midpoint untouched.
-  const repeated = new Set();
+  const repeated = new Set<number>();
   for (let i = 1; i < training.length; i++) {
     if (training[i - 1].px === training[i].px) repeated.add(i - 1).add(i);
   }
   // A confirmed repeat can support the next short level in either
   // direction. Each seed is considered once, even when both sides agree.
-  const pending = new Set();
-  function enqueueNeighbors(i) {
+  const pending = new Set<number>();
+  function enqueueNeighbors(i: number) {
     if (i > 1) pending.add(i - 1);
     if (i + 2 < training.length) pending.add(i + 1);
   }
@@ -715,7 +723,8 @@ export async function fitSeekableMotion(options) {
         !repeated.has(next) ||
         Math.abs(jump) <= 2 ||
         Math.abs(training[next].px - right.px - jump) > Math.abs(jump) * 1e-5
-      ) continue;
+      )
+        continue;
       const entry = estimateArrival(training, i, maxErrorPx)?.entryBracket;
       if (entry) await probeSide(ms, left.ms, (ms - entry.estimatedMs) / 2, plateauProbes);
       continue;
@@ -726,8 +735,8 @@ export async function fitSeekableMotion(options) {
   }
   training.push(...extra);
   training.sort((a, b) => a.ms - b.ms);
-  async function refine(protectedClock) {
-    const gaps = stepGaps(training, hints);
+  async function refine(protectedClock: number[]) {
+    const gaps: Gap[] = stepGaps(training, hints);
     if (gaps.length >= 2 && gaps.length <= 64) {
       for (const gap of gaps) gap.fixed = protectedClock.find((t) => gap.left.ms < t && t < gap.right.ms);
       while (training.length < capacity) {
@@ -799,7 +808,7 @@ export async function fitSeekableMotion(options) {
     // Retain all earlier training and diagnostic times. New positions do
     // not depend on the withheld observations or on a previous score.
     const protectedClock = [...diagnostics, ...training.map((r) => r.ms)];
-    const support = async (ms) => {
+    const support = async (ms: number) => {
       if (
         training.length >= capacity ||
         protectedClock.some((t) => Math.abs(t - ms) <= 4 * clockTolerance(ms))
@@ -812,7 +821,7 @@ export async function fitSeekableMotion(options) {
     // Keep the endpoint supported if the closest observation is omitted.
     if (
       hints.at(-1) === end.ms &&
-      end.ms - training.at(-2).ms <= jumpResolutionMs &&
+      end.ms - training.at(-2)!.ms <= jumpResolutionMs &&
       end.ms - jumpResolutionMs > times[0]
     )
       await support(end.ms - (3 * jumpResolutionMs) / 4);
@@ -843,8 +852,8 @@ export async function fitSeekableMotion(options) {
       // Short-leg reads can reveal a single sample of the last plateau.
       // Check the endpoint again when equal displacements follow a hold.
       // Only a measured repeat can turn this gap into a step candidate.
-      const last = training.at(-2),
-        prior = training.at(-3);
+      const last = training.at(-2)!,
+        prior = training.at(-3)!;
       const height = last.px - prior.px;
       if (
         hints.at(-1) === end.ms &&
@@ -867,12 +876,12 @@ export async function fitSeekableMotion(options) {
         protectedClock.push(...diagnostics);
         // Keep each existing observation in its original fold. A full
         // group of three gives each fold two near-edge observations.
-        const checks = [];
+        const checks: number[] = [];
         for (const [at, neighbor, span = jumpResolutionMs] of sides) {
           if (capacity - training.length < 3) break;
           const tick = Math.min(span, Math.abs(neighbor - at) / 8);
           const points = [1, 2, 3].map((i) => at + Math.sign(neighbor - at) * tick * i);
-          const distinct = (ms) =>
+          const distinct = (ms: number) =>
             tick > 4 * clockTolerance(ms) &&
             !protectedClock.some((t) => Math.abs(t - ms) <= 4 * clockTolerance(ms));
           if (!points.every(distinct)) continue;
@@ -886,7 +895,7 @@ export async function fitSeekableMotion(options) {
         diagnostics = validationTimes(training, diagnostics);
         for (const ms of checks) {
           if (training.length + diagnostics.length >= maxSamples) break;
-          const near = (t) => Math.abs(t - ms) <= clockTolerance(ms);
+          const near = (t: number) => Math.abs(t - ms) <= clockTolerance(ms);
           if (!protectedClock.some(near) && !diagnostics.some(near)) diagnostics.push(ms);
         }
         diagnostics.sort((a, b) => a - b);
@@ -911,7 +920,7 @@ export async function fitSeekableMotion(options) {
           supportTimesMs.push(ms);
           // A ramp can agree at every seed. Keep the first read even
           // if it contradicts the plateau and stop probing the grid.
-          if (!repeated.size && ms === pending[0] && training.at(-1).px !== training[0].px) break;
+          if (!repeated.size && ms === pending[0] && training.at(-1)!.px !== training[0].px) break;
         }
         training.sort((a, b) => a.ms - b.ms);
         gaps = stepGaps(training, hints);
@@ -923,11 +932,7 @@ export async function fitSeekableMotion(options) {
   }
   // Only check for aliases on an unrefined cadence or after one
   // inconclusive probe. Keep the diagnostic clock separate from fitting.
-  if (
-    independent &&
-    training.length <= times.length + 1 &&
-    diagnostics.length === training.length - 1
-  )
+  if (independent && training.length <= times.length + 1 && diagnostics.length === training.length - 1)
     checkCadence(training, diagnostics, maxSamples - training.length - diagnostics.length, maxErrorPx);
   if (
     independent &&
@@ -946,10 +951,13 @@ export async function fitSeekableMotion(options) {
     if (spare > 0 && movingToHold(training, start))
       checkJumpSides(training.slice(start), diagnostics, hints.slice(-2), spare);
   }
-  const singleTurn = spare >= 2 && !hints.length && training.length === times.length && !gaps.length &&
+  const singleTurn =
+    spare >= 2 &&
+    !hints.length &&
+    training.length === times.length &&
+    !gaps.length &&
     checkTurn(training, diagnostics, spare);
-  if (spare > 0 && !independent && gaps.length)
-    checkUnlocatedSteps(training, diagnostics, hints, spare);
+  if (spare > 0 && !independent && gaps.length) checkUnlocatedSteps(training, diagnostics, hints, spare);
   // A periodic excursion can alias an ordinary seed clock too. Preserve
   // any turn or step checks and leave refined timelines alone.
   if (
@@ -973,7 +981,7 @@ export async function fitSeekableMotion(options) {
   // The adjacent instants are deliberately distinct. Keep both outside
   // training and never displace a previously scheduled observation.
   const completion = independent?.clock.completion;
-  const penultimate = training.at(-2);
+  const penultimate = training.at(-2)!;
   if (
     completion &&
     end.ms === hints.at(-1) &&
@@ -1029,11 +1037,11 @@ export async function fitSeekableMotion(options) {
   }
   // Add diagnostics for each gap created by refinement. Scores from
   // this adaptive clock remain separate from the predeclared subset.
-  const schedule = {
+  const schedule: SeekableResult['schedule'] = {
     fit: training.map((r) => r.ms),
     holdout: diagnostics,
   };
-  const holdout = [];
+  const holdout: Row[] = [];
   for (const ms of schedule.holdout) holdout.push(await read(ms));
   const clock = independent
     ? { sourceClock: independent.clock }
@@ -1042,11 +1050,12 @@ export async function fitSeekableMotion(options) {
       : { keyframeTimesMs: hints };
   // Unmarked scans can refit several times. Only the final training
   // clock enters validation. Neither the folds nor the holdout select probes.
-  let fineTimesMs;
+  let fineTimesMs: number[] | undefined;
   const unmarked = !source && !hints.length;
-  const refit = () => fitForSampling(training, { maxErrorPx, ...clock, fineTimesMs, validate: !unmarked });
+  const refit = () =>
+    fitForSampling(training, { maxErrorPx, ...clock, fineTimesMs, validate: !unmarked }) as Fit;
   let fit = refit();
-  const uncheckedStepSidesMs = [];
+  const uncheckedStepSidesMs: number[] = [];
   if (independent && (fit.selected === 'steps' || fit.selected === 'segments')) {
     const parts = fit.selected === 'steps' ? [fit] : fit.segments.parts;
     const previousTimes = new Set(diagnostics);
@@ -1061,7 +1070,7 @@ export async function fitSeekableMotion(options) {
       if (
         leg[0]?.startMs !== start ||
         leg.some((p) => p.selected !== 'steps' && p.selected !== 'hold') ||
-        leg.at(-1).durationMs !== stop - leg.at(-1).startMs
+        leg.at(-1)!.durationMs !== stop - leg.at(-1)!.startMs
       )
         continue;
       const rows = training.filter((r) => r.ms >= start && r.ms <= stop);
@@ -1080,19 +1089,25 @@ export async function fitSeekableMotion(options) {
   // A fitted window can flatten before the target stops. A steep
   // approach can also hide between a segmented fit and its first
   // stationary reading. Probe only after selection and all prior reads.
-  const holdBoundaryProbes = [];
+  const holdBoundaryProbes: NonNullable<SeekableResult['holdBoundaryProbes']> = [];
   if (!hints.length && (fit.selected === 'windowed' || fit.selected === 'segments')) {
     const windowed = fit.selected === 'windowed';
     const edges = windowed
-      ? [fit.windowed.startMs, fit.windowed.endMs]
-      : [powerEdge(training, 1), powerEdge(training, -1)];
+      ? [
+          (fit.windowed as Extract<WindowFit, { startMs: number }>).startMs,
+          (fit.windowed as Extract<WindowFit, { startMs: number }>).endMs,
+        ]
+      : [powerEdge(training, 1)!, powerEdge(training, -1)!];
     for (const [i, ms] of edges.entries()) {
       if (!(ms > training[0].ms && ms < end.ms) || requestsMs.includes(ms)) continue;
-      const probe = { ms, edge: i ? 'end' : 'start', method: windowed ? 'window' : 'power' };
+      const probe: { ms: number; edge: 'start' | 'end'; method: 'window' | 'power' } = {
+        ms,
+        edge: i ? 'end' : 'start',
+        method: windowed ? 'window' : 'power',
+      };
       if (requestsMs.some((t) => Math.abs(t - ms) <= clockTolerance(ms)))
         holdBoundaryProbes.push({ ...probe, status: 'resolution' });
-      else if (requestsMs.length >= maxSamples)
-        holdBoundaryProbes.push({ ...probe, status: 'budget' });
+      else if (requestsMs.length >= maxSamples) holdBoundaryProbes.push({ ...probe, status: 'budget' });
       else {
         schedule.holdout.push(ms);
         holdout.push(await read(ms));
@@ -1102,12 +1117,19 @@ export async function fitSeekableMotion(options) {
     schedule.holdout.sort((a, b) => a - b);
     holdout.sort((a, b) => a.ms - b.ms);
   }
-  let jumpRefinement;
+  let jumpRefinement: { trainingTimesMs: number[]; holdoutTimesMs: number[] } | undefined;
   // Monotone ramps separated by holds can initially fit one linear().
   // An absence of reversals does not rule out a short continuous leg.
   const rampSeries = fit.selected === 'linear' && gaps.some((g) => g.ramp);
   if (!source && !hints.length && (fit.selected === 'segments' || rampSeries)) {
-    jumpRefinement = await refineJumps(fit, training, gaps, diagnostics, maxSamples - requestsMs.length, read);
+    jumpRefinement = await refineJumps(
+      fit,
+      training,
+      gaps,
+      diagnostics,
+      maxSamples - requestsMs.length,
+      read,
+    );
     if (jumpRefinement) {
       schedule.fit = training.map((r) => r.ms);
       for (const ms of jumpRefinement.holdoutTimesMs) holdout.push(await read(ms));
@@ -1122,7 +1144,7 @@ export async function fitSeekableMotion(options) {
     }
     if (sides.planned.length) holdout.sort((a, b) => a.ms - b.ms);
   }
-  async function checkTimes(times) {
+  async function checkTimes(times: number[]) {
     for (const ms of times) {
       holdout.push(await read(ms));
       diagnostics.push(ms);
@@ -1130,7 +1152,7 @@ export async function fitSeekableMotion(options) {
     diagnostics.sort((a, b) => a - b);
     holdout.sort((a, b) => a.ms - b.ms);
   }
-  function checkGaps(times, gap = (end.ms - training[0].ms) / (8 * (seeds.length - 1))) {
+  function checkGaps(times: number[], gap = (end.ms - training[0].ms) / (8 * (seeds.length - 1))) {
     return checkTimes(gapProbes(times, gap, maxSamples - requestsMs.length));
   }
   // Extra coverage can expose a missed pulse but never change the fit.
@@ -1140,21 +1162,38 @@ export async function fitSeekableMotion(options) {
   }
   // Only subdivide unanchored jumps after all existing reads, including
   // coverage probes. Never consult the positions on the diagnostic clock.
-  const centered = unmarked && fit.selected === 'segments' &&
-    fit.segments.reasons.includes('centered-step-brackets');
+  const centered =
+    unmarked && fit.selected === 'segments' && fit.segments.reasons.includes('centered-step-brackets');
   // A complete split needs a training triple and independent checks.
   // Keep the ordinary request prefix and cap automatic work at 20% extra.
-  const autoJump = centered && refineJumpTimes === undefined && !refineRamps &&
-    !coarseClock && maxSamples - requestsMs.length >= 6 && native.report().status !== 'conflict';
+  const autoJump =
+    centered &&
+    refineJumpTimes === undefined &&
+    !refineRamps &&
+    !coarseClock &&
+    maxSamples - requestsMs.length >= 6 &&
+    native.report().status !== 'conflict';
   const jumpLimit = autoJump
     ? Math.min(maxSamples, requestsMs.length + Math.floor(requestsMs.length / 5))
     : maxSamples;
   const refineSteps = centered && (refineJumpTimes || autoJump);
-  const refineSparse = refineRamps && !jumpRefinement && !fit.segments.jumpBrackets &&
-    (fit.selected === 'segments' || fit.selected === 'linear' ||
+  const refineSparse =
+    refineRamps &&
+    !jumpRefinement &&
+    !fit.segments.jumpBrackets &&
+    (fit.selected === 'segments' ||
+      fit.selected === 'linear' ||
       (!fit.selected && training.every((r) => r.px === training[0].px)));
   if (unmarked && (refineSteps || refineSparse)) {
-    const fine = await refineJumps(fit, training, gaps, diagnostics, jumpLimit - requestsMs.length, read, true);
+    const fine = await refineJumps(
+      fit,
+      training,
+      gaps,
+      diagnostics,
+      jumpLimit - requestsMs.length,
+      read,
+      true,
+    );
     if (fine) {
       schedule.fit = training.map((r) => r.ms);
       for (const ms of fine.holdoutTimesMs) holdout.push(await read(ms));
@@ -1169,7 +1208,7 @@ export async function fitSeekableMotion(options) {
       jumpRefinement.holdoutTimesMs.push(...fine.holdoutTimesMs, ...sides.planned);
     }
   }
-  async function record(batch) {
+  async function record(batch: { trainingTimesMs: number[]; holdoutTimesMs: number[] }) {
     jumpRefinement ??= { trainingTimesMs: [], holdoutTimesMs: [] };
     jumpRefinement.trainingTimesMs.push(...batch.trainingTimesMs);
     jumpRefinement.holdoutTimesMs.push(...batch.holdoutTimesMs);
@@ -1192,37 +1231,70 @@ export async function fitSeekableMotion(options) {
     } else if (range === 0 && jumpRefinement && !fit.selected) {
       extra = await rescanRest(fit, training, diagnostics, spare, read);
     } else if (
-      range <= maxErrorPx && !jumpRefinement && !fit.segments.jumpBrackets &&
+      range <= maxErrorPx &&
+      !jumpRefinement &&
+      !fit.segments.jumpBrackets &&
       new Set(values).size === training.length
     ) {
       extra = await rescanRest(fit, training, diagnostics, spare, read, true);
     }
-    if (!extra && !jumpRefinement && !quiet && refineSparse &&
-        (fit.selected === 'linear' || fit.segments.reasons?.includes('directional-reversal')))
+    if (
+      !extra &&
+      !jumpRefinement &&
+      !quiet &&
+      refineSparse &&
+      (fit.selected === 'linear' || fit.segments.reasons?.includes('directional-reversal'))
+    )
       extra = await traceDrift(fit, training, diagnostics, spare, read);
     // Keep every existing check. A smooth cubic can conceal a return
     // between its samples. Additional training must use separate times.
-    const reversals = !singleTurn && fit.selected === 'segments' &&
-      fit.segments.reasons.includes('directional-reversal');
+    const reversals =
+      !singleTurn && fit.selected === 'segments' && fit.segments.reasons.includes('directional-reversal');
     const untouched = !gaps.length && training.length === times.length;
     const smooth = untouched && smoothRun(training, maxErrorPx, reversals);
     // Rounded positions can recur on a smooth track. Check the gaps
     // without qualifying the repeated levels for a training scan.
     const rounded = untouched && !smooth && smoothRun(training, maxErrorPx, reversals, true);
-    if (!extra && spare > 0 && !jumpRefinement &&
-        (quiet || (!fit.segments.jumpBrackets && (singleTurn || smooth || rounded || possibleDrift(training, 2 * maxErrorPx))))) {
+    if (
+      !extra &&
+      spare > 0 &&
+      !jumpRefinement &&
+      (quiet ||
+        (!fit.segments.jumpBrackets &&
+          (singleTurn || smooth || rounded || possibleDrift(training, 2 * maxErrorPx))))
+    ) {
       await checkGaps(requestsMs);
-      if (quiet && fit.selected === 'linear' && range > maxErrorPx && new Set(values).size === training.length) {
+      if (
+        quiet &&
+        fit.selected === 'linear' &&
+        range > maxErrorPx &&
+        new Set(values).size === training.length
+      ) {
         extra = await scanChord(fit, training, diagnostics, maxSamples - requestsMs.length, read);
-      } else if (!quiet && (singleTurn || (smooth && fit.selected === 'cubic' &&
-          fit.cubic.maxErrorPx <= legTolerance(range, maxErrorPx)))) {
-        extra = await scanChord(fit, training, diagnostics, maxSamples - requestsMs.length, read, singleTurn, smooth);
+      } else if (
+        !quiet &&
+        (singleTurn ||
+          (smooth &&
+            fit.selected === 'cubic' &&
+            (fit.cubic as Extract<MotionFit['cubic'], { maxErrorPx: number }>).maxErrorPx <=
+              legTolerance(range, maxErrorPx)))
+      ) {
+        extra = await scanChord(
+          fit,
+          training,
+          diagnostics,
+          maxSamples - requestsMs.length,
+          read,
+          singleTurn as Row | undefined,
+          smooth,
+        );
       }
     }
     if (extra) await record(extra);
     // Keep every earlier diagnostic in acquisition order before looking
     // for the edges of a short ramp exposed by jump subdivision.
-    const ramp = isolated && await traceRamp(fit, training, diagnostics, maxSamples - requestsMs.length, read);
+    const ramp =
+      isolated && (await traceRamp(fit, training, diagnostics, maxSamples - requestsMs.length, read));
     if (ramp) await record(ramp);
     if (support || extra || ramp) {
       schedule.fit = training.map((r) => r.ms);
@@ -1230,25 +1302,34 @@ export async function fitSeekableMotion(options) {
       fit = refit();
     }
   }
-  async function tighten(packed) {
-    const tight = await tightenJumps(fit.segments, training, diagnostics, jumpLimit - requestsMs.length, read, packed);
+  async function tighten(packed: boolean) {
+    const tight = await tightenJumps(
+      fit.segments,
+      training,
+      diagnostics,
+      jumpLimit - requestsMs.length,
+      read,
+      packed,
+    );
     if (!tight && packed) return;
     if (tight) {
       schedule.fit = training.map((r) => r.ms);
-      fineTimesMs.push(...tight.trainingTimesMs);
-      jumpRefinement.trainingTimesMs.push(...tight.trainingTimesMs);
-      jumpRefinement.holdoutTimesMs.push(...tight.holdoutTimesMs);
+      fineTimesMs!.push(...tight.trainingTimesMs);
+      jumpRefinement!.trainingTimesMs.push(...tight.trainingTimesMs);
+      jumpRefinement!.holdoutTimesMs.push(...tight.holdoutTimesMs);
       for (const ms of tight.holdoutTimesMs) holdout.push(await read(ms));
-      const previous = new Set(fit.segments.jumpBrackets.map((g) => g.estimatedMs));
+      const previous = new Set(fit.segments.jumpBrackets!.map((g) => g.estimatedMs));
       fit = refit();
       const moved = fit.segments.jumpBrackets?.filter((g) => !previous.has(g.estimatedMs));
       if (moved?.length) {
         const sides = checkCentered(
-          { ...fit.segments, jumpBrackets: moved }, diagnostics, jumpLimit - requestsMs.length,
+          { ...fit.segments, jumpBrackets: moved },
+          diagnostics,
+          jumpLimit - requestsMs.length,
         );
         uncheckedStepSidesMs.push(...sides.unchecked);
         for (const ms of sides.planned) holdout.push(await read(ms));
-        jumpRefinement.holdoutTimesMs.push(...sides.planned);
+        jumpRefinement!.holdoutTimesMs.push(...sides.planned);
       }
     }
     // A proposal outside a tighter bracket can still be disjoint from
@@ -1256,14 +1337,18 @@ export async function fitSeekableMotion(options) {
     const proposals = uncheckedStepSidesMs.splice(0);
     for (const ms of proposals) {
       if (diagnostics.includes(ms)) continue;
-      if (ms <= training[0].ms || ms >= end.ms || requestsMs.length >= jumpLimit ||
-          requestsMs.some((t) => Math.abs(t - ms) <= clockTolerance(Math.max(t, ms)))) {
+      if (
+        ms <= training[0].ms ||
+        ms >= end.ms ||
+        requestsMs.length >= jumpLimit ||
+        requestsMs.some((t) => Math.abs(t - ms) <= clockTolerance(Math.max(t, ms)))
+      ) {
         uncheckedStepSidesMs.push(ms);
         continue;
       }
       holdout.push(await read(ms));
       diagnostics.push(ms);
-      jumpRefinement.holdoutTimesMs.push(ms);
+      jumpRefinement!.holdoutTimesMs.push(ms);
     }
     diagnostics.sort((a, b) => a - b);
     holdout.sort((a, b) => a.ms - b.ms);
@@ -1271,34 +1356,38 @@ export async function fitSeekableMotion(options) {
   // A reversal scan can uncover two jumps after the usual side
   // checks. Probe just beyond the numeric guard on each unresolved
   // side. At the upper endpoint training already covers the new level.
-  async function checkReturnSides(brackets) {
+  async function checkReturnSides(brackets: JumpBrackets) {
     for (const { before, after, estimatedMs } of brackets) {
       const margin = clockTolerance(after.ms) + 4 * Number.EPSILON * after.ms;
       const sides = [estimatedMs - margin];
       if (estimatedMs < after.ms) sides.push(estimatedMs + margin);
       for (const ms of sides) {
         if (diagnostics.includes(ms)) continue;
-        if (requestsMs.length >= maxSamples || ms <= before.ms || ms >= after.ms ||
-            requestsMs.some((t) => Math.abs(ms - t) <= clockTolerance(Math.max(t, ms)))) {
+        if (
+          requestsMs.length >= maxSamples ||
+          ms <= before.ms ||
+          ms >= after.ms ||
+          requestsMs.some((t) => Math.abs(ms - t) <= clockTolerance(Math.max(t, ms)))
+        ) {
           uncheckedStepSidesMs.push(ms);
           continue;
         }
         holdout.push(await read(ms));
         diagnostics.push(ms);
-        jumpRefinement.holdoutTimesMs.push(ms);
+        jumpRefinement!.holdoutTimesMs.push(ms);
       }
     }
     diagnostics.sort((a, b) => a - b);
     holdout.sort((a, b) => a.ms - b.ms);
   }
-  let returnBrackets;
+  let returnBrackets: JumpBrackets | undefined;
   if (fineTimesMs) await tighten(false);
   if (refineRamps && !source && !hints.length && fit.selected === 'segments') {
     const remaining = maxSamples - requestsMs.length;
     const hadJumps = !!fit.segments.jumpBrackets;
     const batch = hadJumps
       ? await traceApproach(fit, training, diagnostics, remaining, read)
-      : !jumpRefinement && await traceReturn(fit, training, diagnostics, remaining, read);
+      : !jumpRefinement && (await traceReturn(fit, training, diagnostics, remaining, read));
     if (batch) {
       schedule.fit = training.map((r) => r.ms);
       await record(batch);
@@ -1311,16 +1400,25 @@ export async function fitSeekableMotion(options) {
       // a series of ramps to the dedicated edge search.
       const parts = fit.segments.parts;
       const rest = parts[1];
-      if (parts.length === 3 && rest.selected === 'hold' &&
-          [parts[0], parts[2]].every((p) => p.selected === 'linear' || p.selected === 'cubic')) {
+      if (
+        parts.length === 3 &&
+        rest.selected === 'hold' &&
+        [parts[0], parts[2]].every((p) => p.selected === 'linear' || p.selected === 'cubic')
+      ) {
         const times = requestsMs.filter((ms) => rest.startMs <= ms && ms <= rest.startMs + rest.durationMs);
         await checkGaps(times);
       }
     }
   }
   if (fineTimesMs) await tighten(true);
-  if (refineRamps && !source && !hints.length && !fineTimesMs &&
-      fit.selected === 'segments' && !fit.segments.jumpBrackets) {
+  if (
+    refineRamps &&
+    !source &&
+    !hints.length &&
+    !fineTimesMs &&
+    fit.selected === 'segments' &&
+    !fit.segments.jumpBrackets
+  ) {
     const batch = await tracePlateau(fit, training, diagnostics, maxSamples - requestsMs.length, read);
     if (batch) {
       schedule.fit = training.map((r) => r.ms);
@@ -1334,27 +1432,46 @@ export async function fitSeekableMotion(options) {
     await checkReturnSides(returnBrackets);
     // Subdivide unmarked endpoint estimates only on explicit request.
     // Inferred joins and mixed estimates keep their existing clocks.
-    const centered = fit.segments.reasons.includes('centered-step-brackets') &&
+    const centered =
+      fit.segments.reasons.includes('centered-step-brackets') &&
       returnBrackets.every((g) => g.estimatedMs !== g.after.ms);
-    const endpoints = refineJumpTimes && returnBrackets.length === 2 &&
+    const endpoints =
+      refineJumpTimes &&
+      returnBrackets.length === 2 &&
       fit.segments.reasons.every((r) => r === 'bracketed-steps') &&
       (returnBrackets[0].after.px - returnBrackets[0].before.px) *
-        (returnBrackets[1].after.px - returnBrackets[1].before.px) < 0 &&
-      returnBrackets.every((g) => g.estimatedMs === g.after.ms && g.after.ms - g.before.ms <= jumpResolutionMs);
+        (returnBrackets[1].after.px - returnBrackets[1].before.px) <
+        0 &&
+      returnBrackets.every(
+        (g) => g.estimatedMs === g.after.ms && g.after.ms - g.before.ms <= jumpResolutionMs,
+      );
     while ((centered || endpoints) && training.length + 3 * returnBrackets.length <= 512) {
       // Continue only while each jump still connects the same two
       // levels and there is room for a full round on all brackets.
-      if (fineTimesMs && (!fit.segments.reasons?.includes('refined-step-brackets') ||
-          maxSamples - requestsMs.length < 6 * returnBrackets.length ||
-          fit.segments.jumpBrackets.length !== returnBrackets.length ||
-          fit.segments.jumpBrackets.some(({ before, after }, i) =>
-            before.px !== returnBrackets[i].before.px || after.px !== returnBrackets[i].after.px))) break;
-      const tight = await splitJumps(fit.segments, training, diagnostics, maxSamples - requestsMs.length, read, true);
+      if (
+        fineTimesMs &&
+        (!fit.segments.reasons?.includes('refined-step-brackets') ||
+          maxSamples - requestsMs.length < 6 * returnBrackets!.length ||
+          fit.segments.jumpBrackets!.length !== returnBrackets!.length ||
+          fit.segments.jumpBrackets!.some(
+            ({ before, after }, i) =>
+              before.px !== returnBrackets![i].before.px || after.px !== returnBrackets![i].after.px,
+          ))
+      )
+        break;
+      const tight = await splitJumps(
+        fit.segments,
+        training,
+        diagnostics,
+        maxSamples - requestsMs.length,
+        read,
+        true,
+      );
       if (!tight) break;
       schedule.fit = training.map((r) => r.ms);
       await record(tight);
       (fineTimesMs ??= []).push(...tight.trainingTimesMs);
-      const old = new Set(fit.segments.jumpBrackets.map((g) => g.estimatedMs));
+      const old = new Set(fit.segments.jumpBrackets!.map((g) => g.estimatedMs));
       fit = refit();
       await checkReturnSides(fit.segments.jumpBrackets?.filter((g) => !old.has(g.estimatedMs)) ?? []);
     }
@@ -1362,16 +1479,21 @@ export async function fitSeekableMotion(options) {
   let probedDeparture = false;
   // Check only after all ordinary jump reads. A triple keeps the
   // previous training folds intact, including the first moving point.
-  if (autoJump && fineTimesMs && jumpLimit - requestsMs.length >= 6 &&
-      !coarseClock && native.report().status !== 'conflict') {
+  if (
+    autoJump &&
+    fineTimesMs &&
+    jumpLimit - requestsMs.length >= 6 &&
+    !coarseClock &&
+    native.report().status !== 'conflict'
+  ) {
     const batch = hiddenDeparture(fit, training, diagnostics);
     if (batch) {
       for (const ms of batch.times) training.push(await read(ms));
       training.sort((a, b) => a.ms - b.ms);
       schedule.fit = training.map((r) => r.ms);
       await checkTimes(batch.extra);
-      jumpRefinement.trainingTimesMs.push(...batch.times);
-      jumpRefinement.holdoutTimesMs.push(...batch.extra);
+      jumpRefinement!.trainingTimesMs.push(...batch.times);
+      jumpRefinement!.holdoutTimesMs.push(...batch.extra);
       fineTimesMs.push(...batch.times);
       probedDeparture = true;
       fit = refit();
@@ -1381,23 +1503,32 @@ export async function fitSeekableMotion(options) {
   // correcting the approach cannot mask an error in the staircase.
   // Keep the explicit policy for tracks without a new approach.
   if ((refineJumpTimes || probedDeparture) && fineTimesMs && fit.segments.jumpBrackets) {
-    const planned = [];
+    const planned: number[] = [];
     for (const { before, after, estimatedMs } of fit.segments.jumpBrackets) {
       const edge = clockTolerance(after.ms) + 4 * Number.EPSILON * after.ms;
       for (const ms of [estimatedMs - edge, estimatedMs + edge]) {
         if (requestsMs.length + planned.length >= jumpLimit) break;
-        if (ms <= before.ms || ms >= after.ms ||
-            requestsMs.some((t) => Math.abs(t - ms) <= clockTolerance(Math.max(t, ms)))) continue;
+        if (
+          ms <= before.ms ||
+          ms >= after.ms ||
+          requestsMs.some((t) => Math.abs(t - ms) <= clockTolerance(Math.max(t, ms)))
+        )
+          continue;
         planned.push(ms);
       }
     }
     await checkTimes(planned);
-    jumpRefinement.holdoutTimesMs.push(...planned);
+    jumpRefinement!.holdoutTimesMs.push(...planned);
   }
   // Small reversals can be jitter around a rest. Preserve every raw
   // observation and use only the training positions to request checks.
-  if (refineRamps && !source && !hints.length && !fit.segments.jumpBrackets &&
-      requestsMs.length < maxSamples) {
+  if (
+    refineRamps &&
+    !source &&
+    !hints.length &&
+    !fit.segments.jumpBrackets &&
+    requestsMs.length < maxSamples
+  ) {
     // Repeated positions at a turn can be quantized jitter. Use the
     // original seeds in that case so probes near a smooth peak don't
     // create a new noise signal. Keep every observation in the fit.
@@ -1423,11 +1554,12 @@ export async function fitSeekableMotion(options) {
       const spare = maxSamples - requestsMs.length;
       if (spare > 0) {
         const clock = [...requestsMs].sort((a, b) => a - b);
-        const candidates = [];
+        const candidates: { ms: number; width: number }[] = [];
         for (let i = 1; i < clock.length; i++) {
-          const a = clock[i - 1], b = clock[i], ms = a + (b - a) / 2;
-          if (ms - a > clockTolerance(b) && b - ms > clockTolerance(b))
-            candidates.push({ ms, width: b - a });
+          const a = clock[i - 1],
+            b = clock[i],
+            ms = a + (b - a) / 2;
+          if (ms - a > clockTolerance(b) && b - ms > clockTolerance(b)) candidates.push({ ms, width: b - a });
         }
         candidates.sort((a, b) => b.width - a.width);
         await checkTimes(candidates.slice(0, spare).map((r) => r.ms));
@@ -1435,21 +1567,26 @@ export async function fitSeekableMotion(options) {
     }
   }
   // Keep ramp diagnostics last, after the final training decision.
-  if (refineRamps && unmarked && fit.selected === 'segments' && !coarseClock &&
-      native.report().status !== 'conflict') {
+  if (
+    refineRamps &&
+    unmarked &&
+    fit.selected === 'segments' &&
+    !coarseClock &&
+    native.report().status !== 'conflict'
+  ) {
     await checkTimes(rampChecks(fit.segments, requestsMs, maxSamples - requestsMs.length, maxErrorPx));
   }
   if (fineTimesMs) schedule.fineTimesMs = [...fineTimesMs];
   // The final model may constrain a return using multiple independent
   // brackets. Keep every acquisition decision on the original estimates.
   if (fineTimesMs && fit.segments.reasons?.includes('refined-step-brackets'))
-    fit = fitMotion(training, { maxErrorPx, ...clock, fineTimesMs, validate: false });
+    fit = fitMotion(training, { maxErrorPx, ...clock, fineTimesMs, validate: false }) as Fit;
   if (unmarked) {
     const fineTimes = fineTimesMs && new Set(fineTimesMs);
     fit.validation = validateFolds({ ...readTrack(training), keyframeTimesMs: [], fineTimes }, fit);
   }
   const score = prepareHoldout(training, readTrack(holdout).samples, schedule);
-  fit.holdout = score(fit);
+  fit.holdout = score!(fit);
   const acquisition = native.report();
   auditReadbacks(acquisition, training, holdout, maxGapMs, fit.holdout);
   const fixedTimes = new Set(reserved);
@@ -1466,7 +1603,7 @@ export async function fitSeekableMotion(options) {
   // pose only if every independent observation agrees exactly. A change
   // between equal seeds remains visible even under a generous fit budget.
   const first = training[0];
-  let stationary = null;
+  let stationary: SeekableResult['stationary'] = null;
   if (!fit.selected && training.every((r) => r.px === first.px)) {
     const changed = holdout.find((r) => r.px !== first.px);
     stationary = changed
@@ -1475,7 +1612,7 @@ export async function fitSeekableMotion(options) {
           status: 'constant-samples',
           selected: 'hold',
           startMs: first.ms,
-          durationMs: training.at(-1).ms - first.ms,
+          durationMs: training.at(-1)!.ms - first.ms,
           fromPx: first.px,
           toPx: first.px,
           hold: { css: 'linear' },
@@ -1504,7 +1641,8 @@ export async function fitSeekableMotion(options) {
     ...(jumpRefinement ? { jumpRefinement } : {}),
     ...(holdBoundaryProbes.length ? { holdBoundaryProbes } : {}),
     ...(uncheckedStepSidesMs.length ? { uncheckedStepSidesMs } : {}),
-    stationary: acquisition.status === 'conflict' && stationary?.status === 'constant-samples' ? null : stationary,
+    stationary:
+      acquisition.status === 'conflict' && stationary?.status === 'constant-samples' ? null : stationary,
     ...(independent ? { supportTimesMs } : {}),
     refinements: training.length - times.length,
     unresolvedIntervalsMs: gaps

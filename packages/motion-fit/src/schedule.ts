@@ -1,9 +1,17 @@
+import type { Holdout } from './types.js';
 import { frameGap, ticks } from './frame-gap.js';
 export { ticks };
 
+type Timed = { ms: number };
+
 // A plan is provided independently of the observations. Every timestamp must
 // occur exactly once and in order. Missing boundaries count as missing data.
-export function matchSchedule(samples, expected, label, minimum = 2) {
+export function matchSchedule(
+  samples: readonly Timed[],
+  expected: readonly number[],
+  label: string,
+  minimum = 2,
+) {
   if (!Array.isArray(expected) || expected.length < minimum || expected.length > 4096)
     throw new TypeError(label + ' must be an array of ' + minimum + ' to 4096 timestamps');
   if (expected.length !== samples.length) throw new RangeError('Observed sample count differs from ' + label);
@@ -14,7 +22,7 @@ export function matchSchedule(samples, expected, label, minimum = 2) {
   }
 }
 
-export function checkGaps(samples, limit) {
+export function checkGaps(samples: readonly Timed[], limit: number) {
   const gapAt = frameGap(samples, limit);
   for (let i = 1; i < samples.length; i++) {
     if (gapAt(i)) {
@@ -24,11 +32,11 @@ export function checkGaps(samples, limit) {
   }
 }
 
-export function clockTolerance(ms) {
+export function clockTolerance(ms: number) {
   return Math.max(1e-6, 16 * Number.EPSILON * ms);
 }
 
-export function midpoint(a, b) {
+export function midpoint(a: number, b: number) {
   const ms = a + (b - a) / 2;
   const tolerance = clockTolerance(ms);
   if (ms - a <= tolerance || b - ms <= tolerance)
@@ -39,13 +47,13 @@ export function midpoint(a, b) {
 // MotionSchedule.scan. Both clocks are strictly increasing. Every consumed
 // point must be strictly inside one training interval. Count the interval
 // once, regardless of how many reserved observations it contains.
-export function scanIntervals(training, observed) {
-  if (observed[0].ms < training[0].ms || observed.at(-1).ms > training.at(-1).ms)
+export function scanIntervals(training: readonly Timed[], observed: readonly Timed[]) {
+  if (observed[0].ms < training[0].ms || observed.at(-1)!.ms > training.at(-1)!.ms)
     throw new RangeError('Holdout samples must be inside the fitted window');
   const intervalCount = training.length - 1;
   let cursor = 0,
     coveredIntervals = 0,
-    firstUncoveredMs = null;
+    firstUncoveredMs: [number, number] | null = null;
   for (let i = 0; i < intervalCount; i++) {
     const left = training[i].ms,
       right = training[i + 1].ms;
@@ -62,7 +70,7 @@ export function scanIntervals(training, observed) {
   return { coveredIntervals, intervalCount, firstUncoveredMs };
 }
 
-export function checkGapLimit(limit) {
+export function checkGapLimit(limit: number) {
   if (!Number.isFinite(limit) || limit <= 0)
     throw new RangeError('maxGapMs must be a finite positive number');
 }
@@ -70,15 +78,16 @@ export function checkGapLimit(limit) {
 // Allocate diagnostic reads using only the existing clocks. Split each
 // original interval into equal parts, giving the next read to the widest
 // remaining spacing. This can divide a gap in thirds on a two-read budget.
-export function gapProbes(requests, limit, spare) {
+export function gapProbes(requests: readonly number[], limit: number, spare: number) {
   const clock = [...requests].sort((a, b) => a - b);
-  const intervals = [];
+  const intervals: { a: number; b: number; pieces: number; width: number }[] = [];
   for (let i = 1; i < clock.length; i++) {
-    const a = clock[i - 1], b = clock[i];
+    const a = clock[i - 1],
+      b = clock[i];
     if (b - a > limit) intervals.push({ a, b, pieces: 1, width: b - a });
   }
   for (let i = 0; i < spare; i++) {
-    let best;
+    let best: (typeof intervals)[number] | undefined;
     for (const gap of intervals) {
       if (gap.width <= limit || (best && gap.width <= best.width)) continue;
       if ((gap.b - gap.a) / (gap.pieces + 1) > clockTolerance(gap.b)) best = gap;
@@ -86,7 +95,7 @@ export function gapProbes(requests, limit, spare) {
     if (!best) break;
     best.width = (best.b - best.a) / ++best.pieces;
   }
-  const times = [];
+  const times: number[] = [];
   for (const { a, b, pieces } of intervals) {
     let previous = a;
     for (let j = 1; j < pieces; j++) {
@@ -102,7 +111,8 @@ export function gapProbes(requests, limit, spare) {
     const ordered = clock.concat(times).sort((a, b) => a - b);
     const budget = ticks(limit);
     for (let i = 1; i < ordered.length && times.length < spare; i++) {
-      const a = ordered[i - 1], b = ordered[i];
+      const a = ordered[i - 1],
+        b = ordered[i];
       if (ticks(b) - ticks(a) <= budget) continue;
       const ms = a + (b - a) / 2;
       if (ms - a > clockTolerance(b) && b - ms > clockTolerance(b)) times.push(ms);
@@ -113,14 +123,21 @@ export function gapProbes(requests, limit, spare) {
 
 // Measure coverage on the union of training and independent reads. Check
 // the actual binary timestamps, including after rounding a subdivision.
-export function gapCoverage(training, observed, maxGapMs) {
+export function gapCoverage(
+  training: readonly Timed[],
+  observed: readonly Timed[],
+  maxGapMs: number,
+): NonNullable<Holdout['gaps']> {
   checkGapLimit(maxGapMs);
   const times = [...training, ...observed].map((r) => r.ms).sort((a, b) => a - b);
-  let widest = 0n, widestIntervalMs, overLimit = 0;
+  let widest = 0n,
+    widestIntervalMs!: [number, number],
+    overLimit = 0;
   const limit = ticks(maxGapMs);
   let previous = ticks(times[0]);
   for (let i = 1; i < times.length; i++) {
-    const current = ticks(times[i]), span = current - previous;
+    const current = ticks(times[i]),
+      span = current - previous;
     if (span > limit) overLimit++;
     if (span > widest) {
       widest = span;

@@ -85,8 +85,8 @@ for name, owner in [("motion-fit", "visual-debug"), ("capture-ready", "ui-captur
             if member.name == "package/package.json":
                 pkg = json.loads(tar.extractfile(member).read())
             if (
-                len(p.parts) == 3
-                and p.parts[:2] == ("package", "src")
+                len(p.parts) == 4
+                and p.parts[:3] == ("package", "dist", "module")
                 and p.suffix == ".js"
             ):
                 target = p.name
@@ -100,7 +100,7 @@ for name, owner in [("motion-fit", "visual-debug"), ("capture-ready", "ui-captur
                 continue
             assert target not in selected, target
             selected[target] = tar.extractfile(member).read()
-    assert pkg["name"] == "@matchakit/" + name and pkg["version"] == "0.0.1"
+    assert pkg["name"] == "@matchakit/" + name and pkg["version"] == "0.0.2"
     assert "index.js" in selected and "index.d.ts" in selected
     # The probe subpath shim belongs only to the npm package.
     if name == "motion-fit":

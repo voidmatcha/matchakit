@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { projectWheelScroll } from '../../packages/motion-fit/src/index.js';
+import { projectWheelScroll } from '../../packages/motion-fit/dist/module/index.js';
 
 const rule = { wheelMultiplier: 1.25, roundTarget: true, lerp: Math.log(2) / 0.06 };
 const state = { startPx: 0, targetPx: 0, limitPx: 100, deltaY: 3, previousMs: 10 };
