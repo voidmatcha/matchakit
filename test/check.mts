@@ -167,3 +167,10 @@ const eligible: false = exit.acceptanceEligible;
 compareTimedMotion({}, { ...comparisonPlan, clock: 'wall' });
 // @ts-expect-error A diagnostic cannot be used as an acceptance signal.
 const passed: true = partial.acceptanceEligible;
+
+import { recordMotion } from '@matchakit/motion-fit/playwright';
+declare const motionLocator: import('@matchakit/motion-fit/playwright').MotionLocator;
+const recorded: Promise<Sample[]> = recordMotion(motionLocator, { expectedTimesMs: [0, 50, 100], axis: 'y' });
+void recorded.then((rows) => assertMotion(rows, rows, { maxErrorPx: 0 }));
+// @ts-expect-error The planned times are required.
+recordMotion(motionLocator, {});

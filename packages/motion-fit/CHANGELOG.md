@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.3
+
+### Patch Changes
+
+- Add `recordMotion` in `@matchakit/motion-fit/playwright`. It holds the CSS transitions, CSS animations and Web Animations that move a located element, reads its position at planned times and refuses motion that it cannot hold on one clock.
+
 ## 0.0.2
 
 - Write the library in TypeScript and generate its type declarations from the source. Every documented function and its results stay the same.

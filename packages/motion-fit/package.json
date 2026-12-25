@@ -1,6 +1,6 @@
 {
   "name": "@matchakit/motion-fit",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "type": "module",
   "description": "Fit CSS easing to a measured displacement and report ambiguity in pixels.",
   "license": "Apache-2.0",
@@ -117,6 +117,25 @@
         "default": "./dist/cjs/timing.cjs"
       },
       "default": "./dist/module/timing.js"
+    },
+    "./playwright": {
+      "browser": {
+        "types": "./dist/types/playwright.d.ts",
+        "default": "./dist/module/playwright.js"
+      },
+      "module": {
+        "types": "./dist/types/playwright.d.ts",
+        "default": "./dist/module/playwright.js"
+      },
+      "import": {
+        "types": "./dist/types/playwright.d.ts",
+        "default": "./dist/esm/playwright.js"
+      },
+      "require": {
+        "types": "./dist/cjs/playwright.d.cts",
+        "default": "./dist/cjs/playwright.cjs"
+      },
+      "default": "./dist/module/playwright.js"
     }
   },
   "files": [
@@ -154,6 +173,9 @@
       ],
       "timing": [
         "dist/types/timing.d.ts"
+      ],
+      "playwright": [
+        "dist/types/playwright.d.ts"
       ]
     }
   }
