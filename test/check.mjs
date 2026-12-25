@@ -7,6 +7,7 @@ for (const id of [
   '@matchakit/motion-fit/assert',
   '@matchakit/motion-fit/probe',
   '@matchakit/motion-fit/timing',
+  '@matchakit/motion-fit/playwright',
   '@matchakit/capture-ready',
 ]) {
   const esm = await import(id),

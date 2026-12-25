@@ -10,6 +10,7 @@ import { artifacts } from './tooling.mjs';
 const budgets = {
   'capture-ready': { inspectCapture: 7600, inspectCaptureTiming: 750 },
   // The timing entry includes exact frame gaps. Advice stays tree-shakable.
+  'motion-fit/playwright': { recordMotion: 2600 },
   'motion-fit/timing': { compareTimedMotion: 6900, inspectExit: 2450, planTimingReads: 9400 },
   'motion-fit': {
     analyzeTrack: 22500, assertMotion: 10800, compareMotion: 8200,
@@ -59,6 +60,7 @@ function measure(dir, platform, entry, key) {
 const requireBudgets = {
   'capture-ready': 8600, 'motion-fit': 245000, 'motion-fit/compare': 13100,
   'motion-fit/assert': 15100, 'motion-fit/probe': 20200, 'motion-fit/timing': 11500,
+  'motion-fit/playwright': 4000,
 };
 
 function checkRequire(dir, load, entry, keys) {

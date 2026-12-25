@@ -1,7 +1,5 @@
 # 🍵 Matchakit
 
-[![motion-fit on npm](https://img.shields.io/npm/v/@matchakit/motion-fit?label=motion-fit&style=flat-square&labelColor=17191c&color=17191c)](https://www.npmjs.com/package/@matchakit/motion-fit)
-[![capture-ready on npm](https://img.shields.io/npm/v/@matchakit/capture-ready?label=capture-ready&style=flat-square&labelColor=17191c&color=17191c)](https://www.npmjs.com/package/@matchakit/capture-ready)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-17191c?style=flat-square&labelColor=17191c)](LICENSE.txt)
 
 **Small JavaScript libraries that come with proof.** Each one does a single job, installs on its own and ships the checks behind its claims.
@@ -10,10 +8,10 @@
 
 **Test how a page moves and when it is ready**
 
-| Package | Use it when |
-| --- | --- |
-| [@matchakit/motion-fit](packages/motion-fit/README.md) | A screenshot test passes, but the menu opens with a different feel. It shows where the movement differs, in pixels, and finds the easing. |
-| [@matchakit/capture-ready](packages/capture-ready/README.md) | You capture a frame mid-animation. It records whether the images had loaded and how late the picture was. |
+| Package | Version | Use it when |
+| --- | --- | --- |
+| [@matchakit/motion-fit](packages/motion-fit/README.md) | [![npm](https://img.shields.io/npm/v/@matchakit/motion-fit?label=&style=flat-square&color=17191c)](https://www.npmjs.com/package/@matchakit/motion-fit) | A screenshot test passes, but the menu opens with a different feel. It shows where the movement differs, in pixels, and finds the easing. |
+| [@matchakit/capture-ready](packages/capture-ready/README.md) | [![npm](https://img.shields.io/npm/v/@matchakit/capture-ready?label=&style=flat-square&color=17191c)](https://www.npmjs.com/package/@matchakit/capture-ready) | You capture a frame mid-animation. It records whether the images had loaded and how late the picture was. |
 
 These two are the start. Matchakit is meant to grow into other small gaps in everyday web work, one package at a time.
 

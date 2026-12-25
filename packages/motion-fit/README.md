@@ -75,11 +75,12 @@ The generated control passes; a two-pixel regression throws `MotionAssertionErro
 
 ## Record a page
 
-A CSS transition, CSS animation or Web Animation can be paused and moved to an exact time, so two pages can be read at the same moments. This example uses Playwright, which you install yourself:
+`recordMotion` holds the animations that move an element and reads its position at the times you plan. This example uses Playwright, which you install yourself:
 
 ```js
 import { chromium } from 'playwright';
 import { assertMotion } from '@matchakit/motion-fit/assert';
+import { recordMotion } from '@matchakit/motion-fit/playwright';
 
 const times = Array.from({ length: 31 }, (_, i) => i * 20);
 const browser = await chromium.launch();
@@ -88,17 +89,7 @@ async function record(url) {
   const page = await browser.newPage();
   await page.goto(url);
   await page.click('#open'); // starts the transition
-  return page.locator('.card').evaluate((node, times) => {
-    const [animation] = node.getAnimations();
-    animation.pause();
-    return times.map(ms => {
-      animation.currentTime = ms;
-      return {
-        ms, px: node.getBoundingClientRect().x, subjectKey: 'card',
-        readbackMs: animation.currentTime, resolutionMs: 1,
-      };
-    });
-  }, times);
+  return recordMotion(page.locator('.card'), { expectedTimesMs: times, subjectKey: 'card' });
 }
 
 try {
@@ -112,7 +103,9 @@ try {
 }
 ```
 
-Save it as `record.mjs` and pass two page URLs. Let `times` cover the whole movement. A script that moves the element on every frame has no such animation: [compare its live timing](docs/advanced-recipes.md#diagnose-live-timing) instead.
+Save it as `record.mjs` and pass two page URLs. Call `recordMotion` right after the click and let `times` cover the whole movement. Pass `axis: 'y'` for vertical motion.
+
+It works for CSS transitions, CSS animations and Web Animations, including those on an ancestor. It throws when they did not start together, follow scrolling or never move the element. A script that moves the element on every frame has no such animation: [compare its live timing](docs/advanced-recipes.md#diagnose-live-timing) instead. Other elements that push this one around, such as a growing sibling, are not held.
 
 Both recordings must be read at the same planned times. If a frame is missing or late, keep the gap. Moving it to a nearby time hides the difference you are looking for. [Recording rules](docs/advanced-recipes.md#recording-contract)
 

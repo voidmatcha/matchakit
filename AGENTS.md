@@ -12,7 +12,7 @@ Commands and the release steps are in [.github/CONTRIBUTING.md](.github/CONTRIBU
 - Reports are diagnostic: keep `diagnosticOnly: true` and `acceptanceEligible: false`. Missing or doubtful observations stay unresolved and never count as a pass.
 - Add a test with every change to a verdict or a refusal, and make sure it fails without the change.
 - Add a changeset when users will notice the change. Do not edit versions by hand.
-- Work on `main` without pull requests. Write documents, comments and commits in English.
+- Work on `dev`. Squash it into one commit on `main` for each release, without pull requests. Write documents, comments and commits in English.
 
 ## Ask first
 
